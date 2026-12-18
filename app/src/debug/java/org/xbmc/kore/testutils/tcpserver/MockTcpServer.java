@@ -18,8 +18,6 @@ package org.xbmc.kore.testutils.tcpserver;
 
 import androidx.annotation.NonNull;
 
-import okhttp3.internal.Util;
-
 import org.xbmc.kore.utils.LogUtils;
 
 import java.io.IOException;
@@ -97,7 +95,11 @@ public class MockTcpServer {
         serverSocket.setReuseAddress(inetSocketAddress.getPort() != 0);
         serverSocket.bind(inetSocketAddress, 50);
 
-        executor = Executors.newCachedThreadPool(Util.threadFactory("MockTcpServer", false));
+        executor = Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "MockTcpServer");
+            thread.setDaemon(false);
+            return thread;
+        });
 
         port = serverSocket.getLocalPort();
 
@@ -139,10 +141,10 @@ public class MockTcpServer {
         // Release all sockets and all threads, even if any close fails.
         for (Iterator<Socket> s = openClientSockets.iterator(); s.hasNext(); ) {
             Socket socket = s.next();
-            Util.closeQuietly(socket);
+            closeQuietly(socket);
             s.remove();
         }
-        Util.closeQuietly(serverSocket);
+        closeQuietly(serverSocket);
 
         executor.shutdown();
 
@@ -220,5 +222,13 @@ public class MockTcpServer {
     @Override
     public String toString() {
         return "MockTcpServer[" + port + "]";
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable == null) return;
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
+        }
     }
 }
