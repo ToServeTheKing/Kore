@@ -11,7 +11,7 @@ RUN apt-get update && \
 
 # Install Gradle
 # https://services.gradle.org/distributions/
-ARG GRADLE_VERSION=8.4
+ARG GRADLE_VERSION=8.14.3
 ARG GRADLE_DIST=bin
 RUN cd /opt && \
     wget -q https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-${GRADLE_DIST}.zip && \

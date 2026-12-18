@@ -327,7 +327,7 @@ public class TVShowProgressFragment
                 binding.tvShowsProgressBar.setMax(numEpisodes);
                 binding.tvShowsProgressBar.setProgress(watchedEpisodes);
                 ColorStateList watchedColor = (numEpisodes - watchedEpisodes == 0) ? finishedColor : inProgressColor;
-                binding.tvShowsProgressBar.setProgressTintList(watchedColor);
+                binding.tvShowsProgressBar.setIndicatorColor(watchedColor.getDefaultColor());
                 binding.otherInfo.setVisibility(View.GONE);
 
                 UIUtils.loadImageWithCharacterAvatar(requireContext(), hostManager,

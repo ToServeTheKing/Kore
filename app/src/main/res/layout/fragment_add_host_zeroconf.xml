@@ -49,15 +49,14 @@
             android:layout_below="@id/search_host_message"
             style="@style/Widget.Kore.Grid.Host"/>
 
-        <ProgressBar
+        <com.google.android.material.progressindicator.CircularProgressIndicator
             android:id="@+id/progress_bar"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_centerHorizontal="true"
-            style="@style/Widget.Material3.CircularProgressIndicator.Medium"
+            style="@style/Widget.Material3Expressive.CircularProgressIndicator.Wavy"
             android:indeterminate="true"
-            android:layout_below="@id/search_host_message">
-        </ProgressBar>
+            android:layout_below="@id/search_host_message"/>
 
     </RelativeLayout>
 

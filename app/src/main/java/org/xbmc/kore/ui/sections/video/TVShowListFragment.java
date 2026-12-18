@@ -31,7 +31,6 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -39,6 +38,8 @@ import androidx.loader.content.CursorLoader;
 import androidx.preference.PreferenceManager;
 
 import com.google.android.material.color.MaterialColors;
+
+import com.google.android.material.progressindicator.LinearProgressIndicator;
 
 import org.xbmc.kore.R;
 import org.xbmc.kore.Settings;
@@ -367,7 +368,7 @@ public class TVShowListFragment extends AbstractCursorListFragment {
         TextView detailsView;
         TextView premieredView;
         ImageView artView;
-        ProgressBar watchedProgressView;
+        LinearProgressIndicator watchedProgressView;
         Context context;
         ColorStateList inProgressColor, finishedColor;
         HostManager hostManager;
@@ -425,7 +426,7 @@ public class TVShowListFragment extends AbstractCursorListFragment {
                 watchedProgressView.setMax(numEpisodes);
                 watchedProgressView.setProgress(watchedEpisodes);
                 ColorStateList watchedColor = (numEpisodes - watchedEpisodes == 0)? finishedColor : inProgressColor;
-                watchedProgressView.setProgressTintList(watchedColor);
+                watchedProgressView.setIndicatorColor(watchedColor.getDefaultColor());
             } else {
                 watchedProgressView.setVisibility(View.INVISIBLE);
             }

@@ -59,7 +59,7 @@
             app:layout_dodgeInsetEdges="bottom"
             app:fabSize="normal"
             app:useCompatPadding="true"
-            style="?attr/floatingActionButtonPrimaryStyle"
+            style="?attr/floatingActionButtonStyle"
             app:srcCompat="@drawable/ic_round_play_arrow_24"/>
 
         <org.xbmc.kore.ui.widgets.NowPlayingPanel

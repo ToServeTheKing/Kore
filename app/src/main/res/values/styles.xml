@@ -21,13 +21,13 @@
     <!-- Text Appearance styles only -->
     <style name="TextAppearance.Kore.NavDrawerItem" parent="TextAppearance.Material3.LabelLarge" />
 
-    <style name="TextAppearance.Kore.Title" parent="TextAppearance.Material3.TitleLarge" />
+    <style name="TextAppearance.Kore.Title" parent="TextAppearance.Material3.TitleLarge.Emphasized" />
 
     <style name="TextAppearance.Kore.Title.Small" parent="TextAppearance.Material3.TitleMedium" />
 
     <style name="TextAppearance.Kore.Body" parent="TextAppearance.Material3.BodyMedium" />
 
-    <style name="TextAppearance.Kore.NowPlaying.Title" parent="@style/TextAppearance.Material3.TitleMedium" />
+    <style name="TextAppearance.Kore.NowPlaying.Title" parent="@style/TextAppearance.Material3.TitleMedium.Emphasized" />
 
     <style name="TextAppearance.Kore.NowPlaying.Details" parent="@style/TextAppearance.Material3.BodyMedium" />
 
@@ -47,7 +47,7 @@
     <style name="Widget.Kore" parent="android:Widget"/>
 
     <!-- Toolbar -->
-    <style name="Widget.Kore.Toolbar" parent="Widget.Material3.Toolbar.Surface">
+    <style name="Widget.Kore.Toolbar" parent="Widget.Material3Expressive.Toolbar.Surface">
         <item name="android:elevation">@dimen/kore_elevation_level2</item>
         <item name="android:background">@android:color/transparent</item>
     </style>
@@ -68,7 +68,7 @@
         <item name="android:tint">?attr/colorOnSurfaceVariant</item>
     </style>
 
-    <style name="Widget.Kore.Button.InfoAction" parent="@style/Widget.Material3.Button.TextButton.Icon">
+    <style name="Widget.Kore.Button.InfoAction" parent="@style/Widget.Material3Expressive.Button.TextButton">
         <item name="android:checkable">true</item>
         <item name="backgroundTint">@color/info_action_button_background_selector</item>
         <item name="iconGravity">textTop</item>
@@ -199,7 +199,7 @@
     </style>
 
     <style name="Widget.Kore.TextView.WizardTitle" parent="Widget.Kore.TextView">
-        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineMedium</item>
+        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineMedium.Emphasized</item>
         <item name="android:textColor">?attr/colorWizardTitleText</item>
         <item name="android:gravity">start|bottom</item>
         <item name="android:padding">@dimen/large_padding</item>
@@ -217,7 +217,7 @@
     </style>
 
     <style name="Widget.Kore.TextView.MediaTitle" parent="Widget.Kore.TextView">
-        <item name="android:textAppearance">@style/TextAppearance.Material3.TitleMedium</item>
+        <item name="android:textAppearance">@style/TextAppearance.Material3.TitleMedium.Emphasized</item>
         <item name="android:textSize">20sp</item>
         <item name="android:paddingTop">@dimen/default_padding</item>
         <item name="android:paddingBottom">@dimen/small_padding</item>
@@ -258,7 +258,7 @@
     </style>
 
     <style name="Widget.Kore.TextView.MediaRating" parent="Widget.Kore.TextView">
-        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineSmall</item>
+        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineSmall.Emphasized</item>
         <item name="android:gravity">center</item>
         <item name="android:singleLine">true</item>
     </style>
@@ -324,7 +324,7 @@
     </style>
 
     <style name="Widget.Kore.TextView.InfoTitle">
-        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineMedium</item>
+        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineMedium.Emphasized</item>
         <item name="android:textColor">?attr/colorPrimary</item>
         <item name="android:singleLine">true</item>
         <item name="android:padding">@dimen/default_padding</item>

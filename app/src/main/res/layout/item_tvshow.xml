@@ -39,9 +39,9 @@
         app:layout_constraintStart_toEndOf="@id/art"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <ProgressBar
+    <com.google.android.material.progressindicator.LinearProgressIndicator
         android:id="@+id/tv_shows_progress_bar"
-        style="?android:attr/progressBarStyleHorizontal"
+        style="@style/Widget.Material3Expressive.LinearProgressIndicator.Wavy"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginTop="@dimen/small_padding"
