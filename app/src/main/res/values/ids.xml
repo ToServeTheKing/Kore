@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- View tags used by EdgeToEdgeUtils -->
+    <item name="tag_edge_to_edge_padding" type="id"/>
+    <item name="tag_edge_to_edge_margin" type="id"/>
+    <item name="tag_edge_to_edge_exclude" type="id"/>
+</resources>

@@ -28,9 +28,7 @@ import android.view.WindowManager;
 
 import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.widget.Toolbar;
-import androidx.core.view.OnApplyWindowInsetsListener;
 import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.preference.PreferenceManager;
 import androidx.viewpager2.widget.ViewPager2;
@@ -105,9 +103,8 @@ public class RemoteActivity
         binding = ActivityRemoteBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
 
-        // Set activity to full screen and protect the top app bar and the content from the top/bottom insets
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-
+        // The window is drawn edge-to-edge (see BaseActivity): protect the top app bar and the content from the
+        // top/bottom insets, keeping the background image behind the system bars
         ViewCompat.setOnApplyWindowInsetsListener(binding.defaultToolbar, (v, windowInsets) -> {
             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
             mlp.topMargin = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()).top;
@@ -115,15 +112,6 @@ public class RemoteActivity
             return windowInsets;
         });
 
-        OnApplyWindowInsetsListener bottomInsetsListener = (v, windowInsets) -> {
-            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
-            mlp.bottomMargin = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
-            v.setLayoutParams(mlp);
-            return windowInsets;
-        };
-
-        ViewCompat.setOnApplyWindowInsetsListener(binding.pager, bottomInsetsListener);
-        ViewCompat.setOnApplyWindowInsetsListener(binding.navigationDrawer, bottomInsetsListener);
 
         // Set up the drawer.
         navigationDrawerFragment = (NavigationDrawerFragment) getSupportFragmentManager()
@@ -152,6 +140,12 @@ public class RemoteActivity
     @Override
     public void onStart() {
         super.onStart();
+    }
+
+    @Override
+    protected void applyEdgeToEdgeInsets() {
+        // The toolbar margin is set in onCreate, so that the background image stays behind the status bar.
+        // The pages extend behind the navigation bar, and pad their own content (see RemoteFragment).
     }
 
     @Override

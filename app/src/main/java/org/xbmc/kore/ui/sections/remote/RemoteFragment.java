@@ -26,6 +26,8 @@ import android.widget.ImageButton;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 import androidx.preference.PreferenceManager;
 
@@ -169,6 +171,7 @@ public class RemoteFragment extends Fragment
             }
         }
         UIUtils.tintElevatedView(binding.sectionsButtonBar);
+        extendSectionsButtonBarBehindNavigationBar();
         binding.title.setClickable(true);
         binding.title.setOnClickListener(v -> v.setSelected(!v.isSelected()));
         binding.includeInfoPanel.infoPanel.setVisibility(View.VISIBLE);
@@ -468,5 +471,26 @@ public class RemoteFragment extends Fragment
     @Override
     public void osdButtonClicked() {
         osdButtonAction.execute(hostManager.getConnection(), defaultActionCallback, callbackHandler);
+    }
+
+    /**
+     * The window is drawn edge-to-edge: let the sections button bar's background reach the bottom of the screen,
+     * behind the navigation bar, keeping its buttons above it
+     */
+    private void extendSectionsButtonBarBehindNavigationBar() {
+        final View bar = binding.sectionsButtonBar;
+        final int baseHeight = getResources().getDimensionPixelSize(R.dimen.buttonbar_height);
+        ViewCompat.setOnApplyWindowInsetsListener(bar, (v, windowInsets) -> {
+            int inset = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() |
+                                               WindowInsetsCompat.Type.displayCutout()).bottom;
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp.height != baseHeight + inset) {
+                lp.height = baseHeight + inset;
+                v.setLayoutParams(lp);
+            }
+            v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), inset);
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(bar);
     }
 }

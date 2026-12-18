@@ -29,7 +29,7 @@
 
     <style name="Theme.Kore.Default.Dark" parent="Theme.Material3Expressive.Dark.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">?attr/colorSurface</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
 
         <!-- Icons -->
         <item name="iconOverflow">@drawable/ic_round_more_vert_24</item>

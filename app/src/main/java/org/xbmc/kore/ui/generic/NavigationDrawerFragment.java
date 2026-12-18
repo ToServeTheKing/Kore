@@ -58,6 +58,7 @@ import org.xbmc.kore.ui.sections.settings.SettingsActivity;
 import org.xbmc.kore.ui.sections.video.MoviesActivity;
 import org.xbmc.kore.ui.sections.video.PVRActivity;
 import org.xbmc.kore.ui.sections.video.TVShowsActivity;
+import org.xbmc.kore.utils.EdgeToEdgeUtils;
 import org.xbmc.kore.utils.LogUtils;
 
 import java.util.ArrayList;
@@ -134,6 +135,9 @@ public class NavigationDrawerFragment extends Fragment {
                              Bundle savedInstanceState) {
         mDrawerListView = (ListView) inflater.inflate(R.layout.fragment_navigation_drawer,
                 container, false);
+        // The drawer is drawn behind the status bar, keep its items below it (the bottom is padded automatically)
+        mDrawerListView.setClipToPadding(false);
+        EdgeToEdgeUtils.applyPadding(mDrawerListView, EdgeToEdgeUtils.TOP);
         mDrawerListView.setOnItemClickListener((parent, view, position, id) -> {
             DrawerItem item = (DrawerItem)parent.getItemAtPosition(position);
             selectItem(item, position);

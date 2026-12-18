@@ -16,21 +16,12 @@
 package org.xbmc.kore.ui.sections.hosts;
 
 import android.content.Intent;
-import android.graphics.Color;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuItem;
 
 import androidx.appcompat.widget.Toolbar;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.fragment.app.Fragment;
-
-import com.google.android.material.color.MaterialColors;
 
 import org.xbmc.kore.R;
 import org.xbmc.kore.databinding.ActivityHostWizardBinding;
@@ -57,7 +48,6 @@ public class AddHostActivity extends BaseActivity
 
         binding = ActivityHostWizardBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
-        setupEdgeToEdge();
 
         // Only load first fragment if we're starting the activity
         if (savedInstanceState == null) {
@@ -89,37 +79,6 @@ public class AddHostActivity extends BaseActivity
             return true;
         }
         return super.onOptionsItemSelected(item);
-    }
-
-    /**
-     * Draw the wizard behind transparent system bars, so the gesture/navigation bar shows the same background as
-     * the wizard instead of a differently colored strip, and pad the content so nothing sits under the bars or
-     * the keyboard.
-     */
-    private void setupEdgeToEdge() {
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        getWindow().setStatusBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Don't add a translucent scrim behind the 3-button navigation bar
-            getWindow().setNavigationBarContrastEnforced(false);
-        }
-
-        // Pick dark or light system bar icons from the app theme, which may differ from the system's dark mode
-        boolean lightBackground = MaterialColors.isColorLight(
-                MaterialColors.getColor(binding.getRoot(), android.R.attr.colorBackground));
-        WindowInsetsControllerCompat insetsController =
-                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        insetsController.setAppearanceLightStatusBars(lightBackground);
-        insetsController.setAppearanceLightNavigationBars(lightBackground);
-
-        ViewCompat.setOnApplyWindowInsetsListener(binding.fragmentContainer, (v, windowInsets) -> {
-            Insets bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() |
-                                                 WindowInsetsCompat.Type.displayCutout());
-            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-            v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
-            return WindowInsetsCompat.CONSUMED;
-        });
     }
 
     private void setupActionBar() {

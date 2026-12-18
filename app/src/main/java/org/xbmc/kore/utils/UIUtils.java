@@ -328,20 +328,6 @@ public class UIUtils {
         Toast.makeText(context, R.string.wol_sent, Toast.LENGTH_SHORT).show();
     }
 
-    /**
-     * Tints the system status and navigation bars with an appropriate Surface color for Material 3 theming
-     * @param activity Activity
-     */
-    public static void tintSystemBars(Activity activity) {
-        int color;
-//        color = SurfaceColors.SURFACE_2.getColor(activity);
-//        if (Utils.isMOrLater())
-//            activity.getWindow().setStatusBarColor(color);
-        color = SurfaceColors.SURFACE_3.getColor(activity);
-        if (Utils.isOreoMR1OrLater())
-            activity.getWindow().setNavigationBarColor(color);
-    }
-
     public static void tintElevatedView(View v) {
         v.setBackgroundTintList(ColorStateList.valueOf(SurfaceColors.getColorForElevation(v.getContext(), v.getElevation())));
     }

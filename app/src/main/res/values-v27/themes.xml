@@ -7,7 +7,7 @@
         <item name="android:windowLightStatusBar">true</item>
 
         <!-- Set nav bar color only on v27, given that light style was only available from then on -->
-        <item name="android:navigationBarColor">?attr/colorSurface</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 
