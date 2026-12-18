@@ -20,6 +20,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.unit.Dp
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -149,12 +154,17 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
 
         Scaffold(
             containerColor = Color.Transparent,
+            contentWindowInsets = ScaffoldDefaults.contentWindowInsets
+                .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
             topBar = {
                 TopAppBar(
                     title = {
                         HostChip(state.hostName, state.connection, onClick = { showHosts = true })
                     },
                     actions = {
+                        IconButton(onClick = { showOpenOnTv = true }) {
+                            Icon(Icons.Rounded.Apps, contentDescription = stringResource(R.string.open_on_tv))
+                        }
                         IconButton(onClick = { textInput = InputRequest("", "") }) {
                             Icon(Icons.Rounded.Keyboard, contentDescription = stringResource(R.string.keyboard))
                         }
@@ -164,28 +174,21 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 )
             },
         ) { padding ->
+            // Everything fits on one screen: the D-pad takes the space left by the card and the keys
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(Modifier.widthIn(max = 560.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    NowPlayingCard(state, viewModel, onOpen = onOpenPlayer, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(24.dp))
-                    DPad(onKey = viewModel::press)
-                    Spacer(Modifier.height(24.dp))
-                    KeyRow(onKey = viewModel::press)
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedButton(onClick = { showOpenOnTv = true }) {
-                        Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text(stringResource(R.string.open_on_tv))
-                    }
-                    Spacer(Modifier.height(24.dp))
+                NowPlayingCard(state, viewModel, onOpen = onOpenPlayer,
+                               modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth())
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(vertical = 16.dp),
+                                   contentAlignment = Alignment.Center) {
+                    DPad(size = minOf(maxWidth, maxHeight, 340.dp), onKey = viewModel::press)
                 }
+                Box(Modifier.widthIn(max = 560.dp)) { KeyRow(onKey = viewModel::press) }
             }
         }
     }
@@ -272,11 +275,11 @@ private fun Modifier.remoteKey(key: RemoteKey, label: String, onKey: (RemoteKey)
 
 /** A large circular D-pad with the select button in the middle */
 @Composable
-private fun DPad(onKey: (RemoteKey) -> Unit) {
+private fun DPad(size: Dp, onKey: (RemoteKey) -> Unit) {
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth().aspectRatio(1f),
+        modifier = Modifier.size(size),
     ) {
         Box(Modifier.fillMaxSize()) {
             DPadArrow(Icons.Rounded.KeyboardArrowUp, RemoteKey.UP, R.string.up, Alignment.TopCenter, onKey)
@@ -333,7 +336,7 @@ private fun KeyRow(onKey: (RemoteKey) -> Unit) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 FilledTonalIconButton(
                     onClick = { onKey(key) },
-                    modifier = Modifier.size(56.dp),
+                    modifier = Modifier.size(52.dp),
                     shapes = IconButtonDefaults.shapes(),
                 ) {
                     Icon(icon, contentDescription = null)

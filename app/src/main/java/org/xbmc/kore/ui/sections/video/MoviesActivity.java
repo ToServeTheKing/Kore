@@ -52,6 +52,16 @@ public class MoviesActivity extends BaseMediaActivity
     }
 
     @Override
+    protected Fragment createDetailsFragment(@NonNull Bundle details, String type) {
+        AbstractFragment.DataHolder dataHolder = new AbstractFragment.DataHolder(details);
+        selectedMovieId = dataHolder.getId();
+        selectedMovieTitle = dataHolder.getTitle();
+        Fragment fragment = new MovieInfoFragment();
+        fragment.setArguments(details);
+        return fragment;
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         if (savedInstanceState != null) {
             selectedMovieId = savedInstanceState.getInt(MOVIEID, -1);
@@ -71,6 +81,7 @@ public class MoviesActivity extends BaseMediaActivity
     public boolean onOptionsItemSelected(MenuItem item) {
         switch (item.getItemId()) {
             case android.R.id.home:
+                if (finishIfDetailsRoot()) return true;
                 // Only respond to this if we are showing the movie details in portrait mode,
                 // which can be checked by checking if selected movie != -1, in which case we
                 // should go back to the previous fragment, which is the list.
@@ -91,6 +102,7 @@ public class MoviesActivity extends BaseMediaActivity
 
     @Override
     public void onBackPressed() {
+        if (finishIfDetailsRoot()) return;
         // If we are showing movie details in portrait, clear selected and show action bar
         if (selectedMovieId != -1) {
             selectedMovieId = -1;

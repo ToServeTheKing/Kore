@@ -120,6 +120,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     val queue: StateFlow<List<QueueItem>> = _queue.asStateFlow()
     private var playlists: List<GetPlaylist.GetPlaylistResult> = emptyList()
 
+    private val _volumeOverlay = MutableStateFlow(false)
+    /** Whether to briefly show the volume, after the phone's volume keys changed it */
+    val volumeOverlay: StateFlow<Boolean> = _volumeOverlay.asStateFlow()
+    private var volumeOverlayJob: Job? = null
+
+    fun flashVolume() {
+        _volumeOverlay.value = true
+        volumeOverlayJob?.cancel()
+        volumeOverlayJob = viewModelScope.launch {
+            delay(1500)
+            _volumeOverlay.value = false
+        }
+    }
+
     private val _inputRequests = MutableSharedFlow<InputRequest>(extraBufferCapacity = 1)
     val inputRequests: SharedFlow<InputRequest> = _inputRequests
 
@@ -395,22 +409,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private data class Description(val title: String, val subtitle: String, val art: String?)
 
-    private fun describe(item: ListType.ItemsAll): Description = when (item.type) {
-        ListType.ItemsAll.TYPE_EPISODE -> Description(
+    private fun describe(item: ListType.ItemsAll): Description = when {
+        // Episodes played from the file browser aren't typed as episodes, but still have the show's name
+        item.type == ListType.ItemsAll.TYPE_EPISODE || !item.showtitle.isNullOrBlank() -> Description(
             item.title ?: item.label ?: "",
-            listOfNotNull(item.showtitle, if (item.season > 0) "S%02d E%02d".format(item.season, item.episode) else null)
+            listOfNotNull(item.showtitle?.takeIf { it.isNotBlank() },
+                          if (item.season > 0) "S%02d E%02d".format(item.season, item.episode) else null)
                 .joinToString(" · "),
             item.thumbnail ?: item.fanart)
-        ListType.ItemsAll.TYPE_SONG -> Description(
+        item.type == ListType.ItemsAll.TYPE_SONG -> Description(
             item.title ?: item.label ?: "",
             listOfNotNull(item.displayartist?.takeIf { it.isNotBlank() } ?: item.artist?.joinToString(", "), item.album)
                 .filter { it.isNotBlank() }.joinToString(" · "),
             item.thumbnail ?: item.fanart)
-        ListType.ItemsAll.TYPE_MOVIE -> Description(
+        item.type == ListType.ItemsAll.TYPE_MOVIE -> Description(
             item.title ?: item.label ?: "",
             listOfNotNull(if (item.year > 0) item.year.toString() else null, item.tagline).joinToString(" · "),
             item.thumbnail ?: item.fanart)
-        ListType.ItemsAll.TYPE_CHANNEL -> Description(
+        item.type == ListType.ItemsAll.TYPE_CHANNEL -> Description(
             item.label ?: item.title ?: "", item.channel ?: "", item.thumbnail ?: item.fanart)
         else -> Description(
             item.title?.takeIf { it.isNotBlank() } ?: item.label ?: "",

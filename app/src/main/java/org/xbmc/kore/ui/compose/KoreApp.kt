@@ -19,6 +19,22 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -57,22 +73,19 @@ import org.xbmc.kore.ui.compose.components.MiniPlayer
 import org.xbmc.kore.ui.compose.components.PlayerSheet
 import org.xbmc.kore.ui.compose.more.MoreScreen
 import org.xbmc.kore.ui.compose.remote.RemoteScreen
-import org.xbmc.kore.ui.sections.audio.MusicActivity
-import org.xbmc.kore.ui.sections.video.MoviesActivity
-import org.xbmc.kore.ui.sections.video.TVShowsActivity
+import org.xbmc.kore.data.LibrarySection
+import org.xbmc.kore.ui.compose.library.LibraryScreen
 
 /** Top-level destinations, shown in the bottom navigation bar (or the rail, on wide screens) */
 enum class TopDestination(
     @StringRes val label: Int,
     val icon: ImageVector,
     val selectedIcon: ImageVector,
-    /** Sections not yet moved to Compose open their existing activity */
-    val legacyActivity: Class<out Activity>? = null,
 ) {
     REMOTE(R.string.remote, Icons.Outlined.SettingsRemote, Icons.Rounded.SettingsRemote),
-    MOVIES(R.string.movies, Icons.Outlined.Movie, Icons.Rounded.Movie, MoviesActivity::class.java),
-    TV_SHOWS(R.string.tv_shows, Icons.Outlined.Tv, Icons.Rounded.Tv, TVShowsActivity::class.java),
-    MUSIC(R.string.music, Icons.Outlined.Headphones, Icons.Rounded.Headphones, MusicActivity::class.java),
+    MOVIES(R.string.movies, Icons.Outlined.Movie, Icons.Rounded.Movie),
+    TV_SHOWS(R.string.tv_shows, Icons.Outlined.Tv, Icons.Rounded.Tv),
+    MUSIC(R.string.music, Icons.Outlined.Headphones, Icons.Rounded.Headphones),
     MORE(R.string.nav_more, Icons.Rounded.Menu, Icons.Rounded.Menu),
 }
 
@@ -95,10 +108,7 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
             TopDestination.entries.forEach { destination ->
                 item(
                     selected = destination == current,
-                    onClick = {
-                        val legacy = destination.legacyActivity
-                        if (legacy != null) context.openLegacy(legacy) else current = destination
-                    },
+                    onClick = { current = destination },
                     icon = {
                         Icon(if (destination == current) destination.selectedIcon else destination.icon,
                              contentDescription = null)
@@ -113,8 +123,14 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
             Box(Modifier.weight(1f)) {
                 when (current) {
                     TopDestination.REMOTE -> RemoteScreen(playerViewModel, onOpenPlayer = { showPlayer = true })
+                    TopDestination.MOVIES ->
+                        LibraryScreen(R.string.movies, listOf(LibrarySection.MOVIES), playerState.hostName)
+                    TopDestination.TV_SHOWS ->
+                        LibraryScreen(R.string.tv_shows, listOf(LibrarySection.TV_SHOWS), playerState.hostName)
+                    TopDestination.MUSIC ->
+                        LibraryScreen(R.string.music, listOf(LibrarySection.ALBUMS, LibrarySection.ARTISTS),
+                                      playerState.hostName)
                     TopDestination.MORE -> MoreScreen()
-                    else -> {}
                 }
             }
             // The mini player sits above the navigation bar on every screen except the remote, which has
@@ -124,8 +140,29 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
             }
           }
           SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+          VolumeOverlay(playerViewModel, Modifier.align(Alignment.TopCenter))
         }
     }
 
     if (showPlayer) PlayerSheet(playerViewModel, onDismiss = { showPlayer = false })
+}
+
+/** Shows the media center's volume briefly when the phone's volume keys change it */
+@Composable
+private fun VolumeOverlay(viewModel: PlayerViewModel, modifier: Modifier) {
+    val visible by viewModel.volumeOverlay.collectAsStateWithLifecycle()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    AnimatedVisibility(visible, modifier.statusBarsPadding().padding(top = 8.dp),
+                       enter = fadeIn() + slideInVertically(), exit = fadeOut() + slideOutVertically()) {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.inverseSurface, shadowElevation = 6.dp) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (state.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                     contentDescription = stringResource(R.string.volume))
+                LinearProgressIndicator(progress = { state.volume / 100f },
+                                        modifier = Modifier.width(140.dp).padding(horizontal = 12.dp),
+                                        color = MaterialTheme.colorScheme.inversePrimary)
+                Text("${state.volume}", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
 }

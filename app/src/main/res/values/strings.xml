@@ -520,4 +520,10 @@
     <string name="up_next">Up next</string>
     <string name="playlist_empty_description">Use Queue on a movie, episode or song to add it here</string>
     <string name="open_player">Open player</string>
+    <string name="sort_by_album">By album</string>
+    <string name="sort_by_artist">By artist</string>
+    <string name="sort_by_artist_and_year">By artist and year</string>
+    <string name="grid_view">Grid</string>
+    <string name="list_view">List</string>
+    <string name="library_empty_description">Pull down to load the library from %1$s</string>
 </resources>

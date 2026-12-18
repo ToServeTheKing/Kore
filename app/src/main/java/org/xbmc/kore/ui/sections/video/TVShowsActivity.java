@@ -87,6 +87,7 @@ public class TVShowsActivity extends BaseMediaActivity
     public boolean onOptionsItemSelected(MenuItem item) {
         switch (item.getItemId()) {
             case android.R.id.home:
+                if (finishIfDetailsRoot()) return true;
                 if (getDrawerIndicatorIsArrow()) {
                     getSupportFragmentManager().popBackStack();
                     updateActionBar();
@@ -101,8 +102,19 @@ public class TVShowsActivity extends BaseMediaActivity
 
     @Override
     public void onBackPressed() {
+        if (finishIfDetailsRoot()) return;
         updateActionBar();
         super.onBackPressed();
+    }
+
+    @Override
+    protected Fragment createDetailsFragment(@NonNull Bundle details, String type) {
+        AbstractFragment.DataHolder dataHolder = new AbstractFragment.DataHolder(details);
+        selectedTVShowId = dataHolder.getId();
+        selectedTVShowTitle = dataHolder.getTitle();
+        Fragment fragment = new TVShowInfoFragment();
+        fragment.setArguments(details);
+        return fragment;
     }
 
     /**

@@ -103,61 +103,82 @@ fun Artwork(url: String?, modifier: Modifier, shape: androidx.compose.ui.graphic
 }
 
 /**
- * What's playing on the remote screen, with the playback controls. When nothing plays, it says so and shows the
- * connection status
+ * What's playing, compact, for the top of the remote: the item, its progress and the playback controls.
+ * Tapping it opens the full player, with seeking, volume and the queue
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val openLabel = stringResource(R.string.open_player)
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         if (!state.isActive) {
-            Column(Modifier.padding(24.dp)) {
-                Text(stringResource(R.string.nothing_playing), style = MaterialTheme.typography.titleLarge)
-                Text(
-                    when (state.connection) {
-                        ConnectionState.CONNECTED -> stringResource(R.string.connected_to, state.hostName)
-                        ConnectionState.CONNECTING -> stringResource(R.string.connecting)
-                        ConnectionState.ERROR -> stringResource(R.string.not_connected)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Tv, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(stringResource(R.string.nothing_playing), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        when (state.connection) {
+                            ConnectionState.CONNECTED -> stringResource(R.string.connected_to, state.hostName)
+                            ConnectionState.CONNECTING -> stringResource(R.string.connecting)
+                            ConnectionState.ERROR -> stringResource(R.string.not_connected)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             return@Card
         }
 
-        Column(Modifier.padding(16.dp)) {
-            val openLabel = stringResource(R.string.open_player)
-            Row(verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = openLabel, onClick = onOpen)) {
-                Artwork(state.artUrl, Modifier.size(88.dp))
-                Spacer(Modifier.width(16.dp))
+        Column(Modifier.clickable(onClickLabel = openLabel, onClick = onOpen).padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Artwork(state.artUrl, Modifier.size(64.dp), RoundedCornerShape(14.dp))
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(state.title, style = MaterialTheme.typography.titleLargeEmphasized, maxLines = 2,
+                    Text(state.title, style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1,
                          overflow = TextOverflow.Ellipsis)
                     if (state.subtitle.isNotEmpty()) {
-                        Text(state.subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                        Text(state.subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                              overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Spacer(Modifier.width(8.dp))
+                val playing = state.playback == PlaybackState.PLAYING
+                FilledIconButton(onClick = viewModel::playPause, modifier = Modifier.size(56.dp),
+                                 shapes = IconButtonDefaults.shapes()) {
+                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                         stringResource(if (playing) R.string.pause else R.string.play), Modifier.size(28.dp))
+                }
             }
-
             if (state.totalSeconds > 0) {
-                SeekBar(state, onSeek = viewModel::seekTo)
-            } else {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(formatTime(state.timeSeconds), style = MaterialTheme.typography.labelMedium,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LinearWavyProgressIndicator(
+                        progress = { state.timeSeconds.toFloat() / state.totalSeconds },
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    )
+                    Text(formatTime(state.totalSeconds), style = MaterialTheme.typography.labelMedium,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-
-            TransportControls(state, viewModel)
-            VolumeAndOptions(state, viewModel)
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                IconButton(onClick = viewModel::previous) { Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous)) }
+                IconButton(onClick = viewModel::rewind) { Icon(Icons.Rounded.FastRewind, stringResource(R.string.rewind)) }
+                IconButton(onClick = viewModel::stop) { Icon(Icons.Rounded.Stop, stringResource(R.string.stop)) }
+                IconButton(onClick = viewModel::fastForward) { Icon(Icons.Rounded.FastForward, stringResource(R.string.fast_forward)) }
+                IconButton(onClick = viewModel::next) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next)) }
+            }
         }
     }
 }
-
 /** Previous, rewind, play/pause (emphasized), fast forward and next */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

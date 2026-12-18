@@ -64,6 +64,10 @@ public abstract class BaseMediaActivity
     private static final String ACTIONBAR_TITLE = "actionbartitle";
 
     public static final String IMAGE_TRANS_NAME = "IMAGE_TRANS_NAME";
+    /** Bundle of an item's details (a {@link AbstractFragment.DataHolder}) to open directly, from the new screens */
+    public static final String EXTRA_DETAILS = "org.xbmc.kore.EXTRA_DETAILS";
+    /** Which kind of item {@link #EXTRA_DETAILS} is, for activities that show several (e.g. album or artist) */
+    public static final String EXTRA_DETAILS_TYPE = "org.xbmc.kore.EXTRA_DETAILS_TYPE";
 
     ActivityGenericMediaBinding binding;
 
@@ -78,6 +82,26 @@ public abstract class BaseMediaActivity
 
     protected abstract String getActionBarTitle();
     protected abstract Fragment createFragment();
+
+    /**
+     * Creates the details fragment to show first, when the activity was opened for one item with
+     * {@link #EXTRA_DETAILS}. Subclasses should also select the item, so that the title is set
+     * @return The fragment, or null to show the list
+     */
+    protected Fragment createDetailsFragment(@NonNull Bundle details, @Nullable String type) { return null; }
+
+    /**
+     * When the activity was opened for one item, going back from it returns to where it was opened from
+     * @return Whether the activity is finishing
+     */
+    protected boolean finishIfDetailsRoot() {
+        if (getIntent().hasExtra(EXTRA_DETAILS) &&
+            getSupportFragmentManager().getBackStackEntryCount() == 0) {
+            finish();
+            return true;
+        }
+        return false;
+    }
 
     private final Handler callbackHandler = new Handler(Looper.getMainLooper());
 
@@ -123,7 +147,13 @@ public abstract class BaseMediaActivity
 
         Fragment fragment = getSupportFragmentManager().findFragmentById(R.id.fragment_container);
         if (fragment == null) {
-            fragment = createFragment();
+            Bundle details = getIntent().getBundleExtra(EXTRA_DETAILS);
+            if (details != null) {
+                details.putString(IMAGE_TRANS_NAME, null);
+                fragment = createDetailsFragment(details, getIntent().getStringExtra(EXTRA_DETAILS_TYPE));
+                if (fragment != null) updateActionBar(getActionBarTitle(), true);
+            }
+            if (fragment == null) fragment = createFragment();
 
             getSupportFragmentManager()
                     .beginTransaction()

@@ -17,6 +17,7 @@ package org.xbmc.kore.ui.compose
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import coil3.compose.setSingletonImageLoaderFactory
@@ -24,6 +25,7 @@ import org.xbmc.kore.data.PlayerViewModel
 import org.xbmc.kore.data.koreImageLoader
 import org.xbmc.kore.host.HostManager
 import org.xbmc.kore.ui.BaseActivity
+import org.xbmc.kore.ui.generic.VolumeControllerDialogFragmentListener
 import org.xbmc.kore.ui.compose.theme.KoreTheme
 import org.xbmc.kore.ui.sections.hosts.AddHostActivity
 
@@ -61,6 +63,15 @@ class MainActivity : BaseActivity() {
     override fun onStop() {
         playerViewModel.stopObserving()
         super.onStop()
+    }
+
+    /** The phone's volume keys change the media center's volume, if enabled in Settings */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeControllerDialogFragmentListener.handleVolumeKeyEvent(this, event)) {
+            if (event.action == KeyEvent.ACTION_DOWN) playerViewModel.flashVolume()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /** Compose handles the window insets itself */

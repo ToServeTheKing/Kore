@@ -97,6 +97,7 @@ public class MusicActivity extends BaseMediaActivity
     public boolean onOptionsItemSelected(MenuItem item) {
         switch (item.getItemId()) {
             case android.R.id.home:
+                if (finishIfDetailsRoot()) return true;
                 // Only respond to this if we are showing some details, which can be checked by
                 // checking if some id != -1, in which case we should go back to the previous
                 // fragment, which is the list.
@@ -131,6 +132,7 @@ public class MusicActivity extends BaseMediaActivity
 
     @Override
     public void onBackPressed() {
+        if (finishIfDetailsRoot()) return;
         // If we are showing episode or show details in portrait, clear selected and show action bar
         if (selectedAlbumId != -1) {
             selectedAlbumId = -1;
@@ -146,6 +148,26 @@ public class MusicActivity extends BaseMediaActivity
         updateActionBar(getActionBarTitle(), selectedArtistId != -1 ||
                                              selectedGenreId != -1);
         super.onBackPressed();
+    }
+
+    public static final String DETAILS_TYPE_ARTIST = "artist", DETAILS_TYPE_ALBUM = "album";
+
+    @Override
+    protected Fragment createDetailsFragment(@NonNull Bundle details, String type) {
+        AbstractFragment.DataHolder dataHolder = new AbstractFragment.DataHolder(details);
+        dataHolder.setSquarePoster(true);
+        Fragment fragment;
+        if (DETAILS_TYPE_ARTIST.equals(type)) {
+            selectedArtistId = dataHolder.getId();
+            selectedArtistName = dataHolder.getTitle();
+            fragment = new ArtistInfoFragment();
+        } else {
+            selectedAlbumId = dataHolder.getId();
+            selectedAlbumTitle = dataHolder.getTitle();
+            fragment = new AlbumInfoFragment();
+        }
+        fragment.setArguments(details);
+        return fragment;
     }
 
     public void onArtistSelected(AbstractFragment.DataHolder dataHolder, ImageView sharedImageView) {
