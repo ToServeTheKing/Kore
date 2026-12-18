@@ -33,12 +33,14 @@ import org.xbmc.kore.eventclient.EventServerConnection
 import org.xbmc.kore.eventclient.PacketBUTTON
 import org.xbmc.kore.host.HostConnectionObserver
 import org.xbmc.kore.host.HostInfo
+import org.xbmc.kore.host.actions.GetPlaylist
 import org.xbmc.kore.host.HostManager
 import org.xbmc.kore.jsonrpc.ApiMethod
 import org.xbmc.kore.jsonrpc.method.Application as KodiApplication
 import org.xbmc.kore.jsonrpc.method.GUI
 import org.xbmc.kore.jsonrpc.method.Input
 import org.xbmc.kore.jsonrpc.method.Player
+import org.xbmc.kore.jsonrpc.method.Playlist
 import org.xbmc.kore.jsonrpc.method.System as KodiSystem
 import org.xbmc.kore.jsonrpc.notification.Player.NotificationsData
 import org.xbmc.kore.jsonrpc.type.GlobalType
@@ -50,6 +52,10 @@ enum class PlaybackState { STOPPED, PLAYING, PAUSED }
 
 data class MediaStream(val index: Int, val name: String)
 
+/** An item of the queue (Kodi's current playlist), [position] being its index in it */
+data class QueueItem(val position: Int, val title: String, val subtitle: String, val artUrl: String?,
+                     val durationSeconds: Int)
+
 /** Everything the UI shows about the current host and what's playing on it */
 data class PlayerState(
     val hostName: String = "",
@@ -58,6 +64,9 @@ data class PlayerState(
     val playback: PlaybackState = PlaybackState.STOPPED,
     val playerId: Int = -1,
     val playerType: String = "",
+    val playlistId: Int = -1,
+    /** Position of the playing item in the queue */
+    val queuePosition: Int = -1,
     val title: String = "",
     val subtitle: String = "",
     val artUrl: String? = null,
@@ -94,6 +103,7 @@ enum class KodiWindow { HOME, MOVIES, TV_SHOWS, MUSIC, TV_CHANNELS, PICTURES, VI
  */
 class PlayerViewModel(application: Application) : AndroidViewModel(application),
     HostConnectionObserver.PlayerEventsObserver,
+    HostConnectionObserver.PlaylistEventsObserver,
     HostConnectionObserver.ApplicationEventsObserver,
     HostConnectionObserver.ConnectionStatusObserver {
 
@@ -104,6 +114,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
+
+    private val _queue = MutableStateFlow<List<QueueItem>>(emptyList())
+    /** The items in the queue of what's playing */
+    val queue: StateFlow<List<QueueItem>> = _queue.asStateFlow()
+    private var playlists: List<GetPlaylist.GetPlaylistResult> = emptyList()
 
     private val _inputRequests = MutableSharedFlow<InputRequest>(extraBufferCapacity = 1)
     val inputRequests: SharedFlow<InputRequest> = _inputRequests
@@ -119,11 +134,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         stopObserving()
         val hostInfo: HostInfo? = hostManager.hostInfo
         _state.value = PlayerState(hostName = hostInfo?.name ?: "", hasHost = hostInfo != null)
+        playlists = emptyList()
+        _queue.value = emptyList()
         if (hostInfo == null) return
         observer = hostManager.hostConnectionObserver?.also {
             it.registerConnectionStatusObserver(this)
             it.registerPlayerObserver(this)
             it.registerApplicationObserver(this)
+            it.registerPlaylistObserver(this)
         }
         if (hostInfo.useEventServer) {
             eventServer = EventServerConnection(hostInfo, { success -> if (!success) eventServer = null },
@@ -135,6 +153,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         observer?.let {
             it.unregisterPlayerObserver(this)
             it.unregisterApplicationObserver(this)
+            it.unregisterPlaylistObserver(this)
             it.unregisterConnectionStatusObserver(this)
         }
         observer = null
@@ -226,6 +245,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     fun toggleMute() = run(KodiApplication.SetMute())
 
+    /** Plays the item at [position] of the queue */
+    fun playQueueItem(position: Int) = withPlayer { Player.GoTo(it, position) }
+
+    fun removeQueueItem(position: Int) {
+        val playlistId = _state.value.playlistId
+        if (playlistId < 0) return
+        run(Playlist.Remove(playlistId, position))
+        // Show it gone right away; Kodi's notification refreshes the queue
+        _queue.update { items -> items.filter { it.position != position } }
+    }
+
     fun setAudioStream(index: Int) = withPlayer { Player.SetAudioStream(it, index) }
 
     fun setSubtitle(index: Int?) = withPlayer {
@@ -276,6 +306,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     override fun onSystemQuit() = setStopped()
     override fun onObserverStopObserving() {}
 
+    override fun onPlaylistsAvailable(playlists: ArrayList<GetPlaylist.GetPlaylistResult>) {
+        this.playlists = playlists
+        updateQueue()
+    }
+
+    override fun onPlaylistClear(playlistId: Int) {
+        playlists = playlists.filter { it.id != playlistId }
+        updateQueue()
+    }
+
+    override fun onPlaylistError(errorCode: Int, description: String?) {}
+
+    private fun updateQueue() {
+        val hostInfo = hostManager.hostInfo
+        val items = playlists.firstOrNull { it.id == _state.value.playlistId }?.items.orEmpty()
+        _queue.value = items.mapIndexed { position, item ->
+            val (title, subtitle, art) = describe(item)
+            QueueItem(position, title, subtitle, hostInfo?.getImageUrl(art),
+                      if (item.duration > 0) item.duration else item.runtime)
+        }
+    }
+
     override fun onInputRequested(title: String?, type: String?, value: String?) {
         _inputRequests.tryEmit(InputRequest(title ?: "", value ?: ""))
     }
@@ -283,9 +335,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     private fun setStopped() {
         ticker?.cancel()
         _state.update {
-            it.copy(playback = PlaybackState.STOPPED, playerId = -1, title = "", subtitle = "", artUrl = null,
+            it.copy(playback = PlaybackState.STOPPED, playerId = -1, playlistId = -1, queuePosition = -1, title = "", subtitle = "", artUrl = null,
                     fanartUrl = null, timeSeconds = 0, totalSeconds = 0, speed = 0)
         }
+        updateQueue()
     }
 
     private fun setNowPlaying(player: PlayerType.GetActivePlayersReturnType, properties: PlayerType.PropertyValue,
@@ -298,6 +351,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
                 playback = playback,
                 playerId = player.playerid,
                 playerType = player.type ?: "",
+                playlistId = properties.playlistid,
+                queuePosition = properties.position,
                 title = title,
                 subtitle = subtitle,
                 artUrl = hostInfo?.getImageUrl(art),
@@ -316,6 +371,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             )
         }
         startTicker()
+        updateQueue()
     }
 
     /** Advances the playback time locally between Kodi's notifications */

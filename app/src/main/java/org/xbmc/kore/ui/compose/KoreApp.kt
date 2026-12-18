@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.xbmc.kore.R
 import org.xbmc.kore.data.PlayerViewModel
 import org.xbmc.kore.ui.compose.components.MiniPlayer
+import org.xbmc.kore.ui.compose.components.PlayerSheet
 import org.xbmc.kore.ui.compose.more.MoreScreen
 import org.xbmc.kore.ui.compose.remote.RemoteScreen
 import org.xbmc.kore.ui.sections.audio.MusicActivity
@@ -81,6 +82,7 @@ fun Context.openLegacy(activity: Class<out Activity>) = startActivity(Intent(thi
 fun KoreApp(playerViewModel: PlayerViewModel) {
     val context = LocalContext.current
     var current by rememberSaveable { mutableStateOf(TopDestination.REMOTE) }
+    var showPlayer by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val playerState by playerViewModel.state.collectAsStateWithLifecycle()
 
@@ -110,18 +112,20 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
           Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 when (current) {
-                    TopDestination.REMOTE -> RemoteScreen(playerViewModel, snackbarHostState)
+                    TopDestination.REMOTE -> RemoteScreen(playerViewModel, onOpenPlayer = { showPlayer = true })
                     TopDestination.MORE -> MoreScreen()
                     else -> {}
                 }
             }
-            // The mini player sits above the navigation bar on every screen except the remote, which shows
-            // its own now playing card
+            // The mini player sits above the navigation bar on every screen except the remote, which has
+            // its own now playing card. Both open the player sheet
             if (current != TopDestination.REMOTE && playerState.isActive) {
-                MiniPlayer(playerState, playerViewModel, onOpen = { current = TopDestination.REMOTE })
+                MiniPlayer(playerState, playerViewModel, onOpen = { showPlayer = true })
             }
           }
           SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }
     }
+
+    if (showPlayer) PlayerSheet(playerViewModel, onDismiss = { showPlayer = false })
 }

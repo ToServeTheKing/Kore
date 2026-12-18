@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.xbmc.kore.R
+import org.xbmc.kore.ui.compose.components.groupItemShape
 import org.xbmc.kore.ui.compose.openLegacy
 import org.xbmc.kore.ui.sections.addon.AddonsActivity
 import org.xbmc.kore.ui.sections.favourites.FavouritesActivity
@@ -127,13 +128,4 @@ fun MoreScreen() {
             }
         }
     }
-}
-
-private fun groupItemShape(index: Int, size: Int): RoundedCornerShape {
-    val outer = 24.dp
-    val inner = 6.dp
-    return RoundedCornerShape(
-        topStart = if (index == 0) outer else inner, topEnd = if (index == 0) outer else inner,
-        bottomStart = if (index == size - 1) outer else inner, bottomEnd = if (index == size - 1) outer else inner,
-    )
 }

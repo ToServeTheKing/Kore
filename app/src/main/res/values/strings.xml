@@ -517,4 +517,7 @@
     <string name="subtitles_off">Off</string>
     <string name="remote_send">Send</string>
     <string name="remote_send_done">Send and close</string>
+    <string name="up_next">Up next</string>
+    <string name="playlist_empty_description">Use Queue on a movie, episode or song to add it here</string>
+    <string name="open_player">Open player</string>
 </resources>

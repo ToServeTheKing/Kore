@@ -71,7 +71,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -125,7 +124,7 @@ import org.xbmc.kore.ui.compose.components.SendTextDialog
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RemoteScreen(viewModel: PlayerViewModel, snackbarHostState: SnackbarHostState) {
+fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showHosts by remember { mutableStateOf(false) }
     var showOpenOnTv by remember { mutableStateOf(false) }
@@ -174,7 +173,7 @@ fun RemoteScreen(viewModel: PlayerViewModel, snackbarHostState: SnackbarHostStat
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Column(Modifier.widthIn(max = 560.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    NowPlayingCard(state, viewModel, Modifier.fillMaxWidth())
+                    NowPlayingCard(state, viewModel, onOpen = onOpenPlayer, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(24.dp))
                     DPad(onKey = viewModel::press)
                     Spacer(Modifier.height(24.dp))

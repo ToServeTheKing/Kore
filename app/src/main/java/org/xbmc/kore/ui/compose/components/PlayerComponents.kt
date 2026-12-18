@@ -89,8 +89,8 @@ fun formatTime(seconds: Int): String {
 }
 
 @Composable
-private fun Artwork(url: String?, modifier: Modifier) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(16.dp),
+fun Artwork(url: String?, modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(16.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = shape,
             modifier = modifier) {
         if (url != null) {
             AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop)
@@ -108,7 +108,7 @@ private fun Artwork(url: String?, modifier: Modifier) {
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, modifier: Modifier = Modifier) {
+fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(28.dp),
@@ -131,7 +131,9 @@ fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, modifier: Mod
         }
 
         Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val openLabel = stringResource(R.string.open_player)
+            Row(verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = openLabel, onClick = onOpen)) {
                 Artwork(state.artUrl, Modifier.size(88.dp))
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
@@ -150,58 +152,70 @@ fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, modifier: Mod
                 Spacer(Modifier.height(16.dp))
             }
 
-            // Transport controls, play/pause emphasized
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = viewModel::previous) {
-                    Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous))
-                }
-                IconButton(onClick = viewModel::rewind) {
-                    Icon(Icons.Rounded.FastRewind, stringResource(R.string.rewind))
-                }
-                FilledIconButton(
-                    onClick = viewModel::playPause,
-                    modifier = Modifier.size(width = 80.dp, height = 64.dp),
-                    shapes = IconButtonDefaults.shapes(),
-                ) {
-                    val playing = state.playback == PlaybackState.PLAYING
-                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                         stringResource(if (playing) R.string.pause else R.string.play),
-                         modifier = Modifier.size(32.dp))
-                }
-                IconButton(onClick = viewModel::fastForward) {
-                    Icon(Icons.Rounded.FastForward, stringResource(R.string.fast_forward))
-                }
-                IconButton(onClick = viewModel::next) {
-                    Icon(Icons.Rounded.SkipNext, stringResource(R.string.next))
-                }
-            }
-
-            // Volume and the item's options
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = viewModel::toggleMute) {
-                    Icon(if (state.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                         stringResource(R.string.volume_mute))
-                }
-                VolumeSlider(state.volume, viewModel::setVolume, Modifier.weight(1f))
-                if (state.subtitles.isNotEmpty()) {
-                    StreamMenu(Icons.Rounded.Subtitles, stringResource(R.string.subtitles), state.subtitles,
-                               current = if (state.subtitlesEnabled) state.currentSubtitle else null,
-                               allowOff = true, onSelect = viewModel::setSubtitle)
-                }
-                if (state.audioStreams.size > 1) {
-                    StreamMenu(Icons.Rounded.Audiotrack, stringResource(R.string.audiostreams), state.audioStreams,
-                               current = state.currentAudioStream, allowOff = false,
-                               onSelect = { it?.let(viewModel::setAudioStream) })
-                }
-                MoreOptionsMenu(state, viewModel)
-            }
+            TransportControls(state, viewModel)
+            VolumeAndOptions(state, viewModel)
         }
     }
 }
 
+/** Previous, rewind, play/pause (emphasized), fast forward and next */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SeekBar(state: PlayerState, onSeek: (Int) -> Unit) {
+fun TransportControls(state: PlayerState, viewModel: PlayerViewModel, large: Boolean = false) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = viewModel::previous) {
+            Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous))
+        }
+        IconButton(onClick = viewModel::rewind) {
+            Icon(Icons.Rounded.FastRewind, stringResource(R.string.rewind))
+        }
+        FilledIconButton(
+            onClick = viewModel::playPause,
+            modifier = if (large) Modifier.size(width = 96.dp, height = 80.dp) else Modifier.size(width = 80.dp, height = 64.dp),
+            shapes = IconButtonDefaults.shapes(),
+        ) {
+            val playing = state.playback == PlaybackState.PLAYING
+            Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                 stringResource(if (playing) R.string.pause else R.string.play),
+                 modifier = Modifier.size(if (large) 40.dp else 32.dp))
+        }
+        IconButton(onClick = viewModel::fastForward) {
+            Icon(Icons.Rounded.FastForward, stringResource(R.string.fast_forward))
+        }
+        IconButton(onClick = viewModel::next) {
+            Icon(Icons.Rounded.SkipNext, stringResource(R.string.next))
+        }
+    }
+
+}
+
+/** Mute, volume, subtitles and audio stream pickers, and repeat, shuffle and stop */
+@Composable
+fun VolumeAndOptions(state: PlayerState, viewModel: PlayerViewModel) {
+    // Volume and the item's options
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = viewModel::toggleMute) {
+            Icon(if (state.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                 stringResource(R.string.volume_mute))
+        }
+        VolumeSlider(state.volume, viewModel::setVolume, Modifier.weight(1f))
+        if (state.subtitles.isNotEmpty()) {
+            StreamMenu(Icons.Rounded.Subtitles, stringResource(R.string.subtitles), state.subtitles,
+                       current = if (state.subtitlesEnabled) state.currentSubtitle else null,
+                       allowOff = true, onSelect = viewModel::setSubtitle)
+        }
+        if (state.audioStreams.size > 1) {
+            StreamMenu(Icons.Rounded.Audiotrack, stringResource(R.string.audiostreams), state.audioStreams,
+                       current = state.currentAudioStream, allowOff = false,
+                       onSelect = { it?.let(viewModel::setAudioStream) })
+        }
+        MoreOptionsMenu(state, viewModel)
+    }
+}
+
+@Composable
+fun SeekBar(state: PlayerState, onSeek: (Int) -> Unit) {
     // While dragging, show the dragged position instead of the playing one
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
