@@ -16,6 +16,17 @@
 package org.xbmc.kore.ui.compose.remote
 
 import androidx.annotation.StringRes
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -134,6 +145,9 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
     var showHosts by remember { mutableStateOf(false) }
     var showOpenOnTv by remember { mutableStateOf(false) }
     var textInput by remember { mutableStateOf<InputRequest?>(null) }
+    val context = LocalContext.current
+    val prefs = remember { PreferenceManager.getDefaultSharedPreferences(context) }
+    var swipe by remember { mutableStateOf(prefs.getBoolean(KEY_PREF_SWIPE_PAD, false)) }
 
     LaunchedEffect(viewModel) {
         viewModel.inputRequests.collect { textInput = it }
@@ -184,9 +198,30 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
             ) {
                 NowPlayingCard(state, viewModel, onOpen = onOpenPlayer,
                                modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth())
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(vertical = 16.dp),
-                                   contentAlignment = Alignment.Center) {
-                    DPad(size = minOf(maxWidth, maxHeight, 340.dp), onKey = viewModel::press)
+                PadModeSwitch(swipe, onSwipe = {
+                    swipe = it
+                    prefs.edit().putBoolean(KEY_PREF_SWIPE_PAD, it).apply()
+                }, modifier = Modifier.padding(top = 12.dp))
+                if (swipe) {
+                    val haptics = rememberRemoteHaptics()
+                    Touchpad(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 12.dp)) { action ->
+                        val handled = when (action) {
+                            RemoteAction.LEFT -> { viewModel.press(RemoteKey.LEFT); true }
+                            RemoteAction.RIGHT -> { viewModel.press(RemoteKey.RIGHT); true }
+                            RemoteAction.UP -> { viewModel.press(RemoteKey.UP); true }
+                            RemoteAction.DOWN -> { viewModel.press(RemoteKey.DOWN); true }
+                            RemoteAction.SELECT -> { viewModel.press(RemoteKey.SELECT); true }
+                            RemoteAction.CONTEXT -> { viewModel.press(RemoteKey.CONTEXT_MENU); true }
+                            RemoteAction.SEEK_BACK -> viewModel.seekStep(false)
+                            RemoteAction.SEEK_FORWARD -> viewModel.seekStep(true)
+                        }
+                        if (handled) haptics(action != RemoteAction.SELECT && action != RemoteAction.CONTEXT)
+                    }
+                } else {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
+                                       contentAlignment = Alignment.Center) {
+                        DPad(size = minOf(maxWidth, maxHeight, 340.dp), onKey = viewModel::press)
+                    }
                 }
                 Box(Modifier.widthIn(max = 560.dp)) { KeyRow(onKey = viewModel::press) }
             }
@@ -321,10 +356,11 @@ private fun androidx.compose.foundation.layout.BoxScope.DPadArrow(
     }
 }
 
-/** The secondary keys, with labels so it's clear what each does */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** The secondary keys, with labels so it's clear what each does. Holding Info shows codec details */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KeyRow(onKey: (RemoteKey) -> Unit) {
+    val haptics = rememberRemoteHaptics()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         listOf(
             Triple(Icons.AutoMirrored.Rounded.ArrowBack, RemoteKey.BACK, R.string.back),
@@ -333,18 +369,73 @@ private fun KeyRow(onKey: (RemoteKey) -> Unit) {
             Triple(Icons.Rounded.Info, RemoteKey.INFO, R.string.info),
             Triple(Icons.AutoMirrored.Rounded.ListAlt, RemoteKey.CONTEXT_MENU, R.string.context),
         ).forEach { (icon, key, label) ->
+            val codecInfo = stringResource(R.string.codec_info)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FilledTonalIconButton(
-                    onClick = { onKey(key) },
-                    modifier = Modifier.size(52.dp),
-                    shapes = IconButtonDefaults.shapes(),
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = { haptics(false); onKey(key) },
+                            onLongClick = if (key == RemoteKey.INFO) ({ haptics(false); onKey(RemoteKey.CODEC_INFO) })
+                                          else null,
+                            onLongClickLabel = if (key == RemoteKey.INFO) codecInfo else null,
+                            hapticFeedbackEnabled = false,
+                        ),
                 ) {
-                    Icon(icon, contentDescription = null)
+                    Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null) }
                 }
                 Text(stringResource(label), style = MaterialTheme.typography.labelMedium,
                      color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                      modifier = Modifier.padding(top = 4.dp))
             }
+        }
+    }
+}
+
+private const val KEY_PREF_SWIPE_PAD = "compose_remote_swipe_pad"
+
+/** Chooses between the D-pad and the swipe touchpad */
+@Composable
+private fun PadModeSwitch(swipe: Boolean, onSwipe: (Boolean) -> Unit, modifier: Modifier) {
+    SingleChoiceSegmentedButtonRow(modifier) {
+        listOf(false to R.string.remote_buttons_mode, true to R.string.remote_swipe_mode).forEachIndexed { index, (mode, label) ->
+            SegmentedButton(
+                selected = swipe == mode,
+                onClick = { onSwipe(mode) },
+                shape = SegmentedButtonDefaults.itemShape(index, 2),
+                icon = {
+                    SegmentedButtonDefaults.Icon(swipe == mode) {
+                        Icon(if (mode) Icons.Rounded.Swipe else Icons.Rounded.Gamepad, null,
+                             Modifier.size(SegmentedButtonDefaults.IconSize))
+                    }
+                },
+                label = { Text(stringResource(label)) },
+            )
+        }
+    }
+}
+
+/** A light haptic tick (or a click) for remote keys, if enabled in Settings */
+@Composable
+private fun rememberRemoteHaptics(): (tick: Boolean) -> Unit {
+    val view = LocalView.current
+    val context = LocalContext.current
+    val enabled = remember {
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .getBoolean(Settings.KEY_PREF_VIBRATE_REMOTE_BUTTONS, Settings.DEFAULT_PREF_VIBRATE_REMOTE_BUTTONS)
+    }
+    return remember(view, enabled) {
+        { tick ->
+            if (enabled) view.performHapticFeedback(when {
+                !tick -> HapticFeedbackConstants.VIRTUAL_KEY
+                Build.VERSION.SDK_INT >= 34 -> HapticFeedbackConstants.SEGMENT_TICK
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            })
         }
     }
 }

@@ -92,7 +92,7 @@ data class PlayerState(
 data class InputRequest(val title: String, val value: String)
 
 /** D-pad and other remote keys */
-enum class RemoteKey { UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME, INFO, CONTEXT_MENU, OSD }
+enum class RemoteKey { UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME, INFO, CODEC_INFO, CONTEXT_MENU, OSD }
 
 /** Kodi windows that can be opened on the TV */
 enum class KodiWindow { HOME, MOVIES, TV_SHOWS, MUSIC, TV_CHANNELS, PICTURES, VIDEOS, ADDONS, WEATHER, SETTINGS }
@@ -206,6 +206,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             RemoteKey.BACK -> Input.Back()
             RemoteKey.HOME -> Input.Home()
             RemoteKey.INFO -> Input.ExecuteAction(Input.ExecuteAction.INFO)
+            // Kodi 17 shows codec details in a different window
+            RemoteKey.CODEC_INFO -> Input.ExecuteAction(
+                if (hostManager.hostInfo?.isKryptonOrLater == true) Input.ExecuteAction.PLAYERPROCESSINFO
+                else Input.ExecuteAction.CODECINFO)
             RemoteKey.CONTEXT_MENU -> Input.ExecuteAction(Input.ExecuteAction.CONTEXTMENU)
             RemoteKey.OSD -> Input.ExecuteAction(Input.ExecuteAction.OSD)
         })
@@ -246,6 +250,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun rewind() = withPlayer { Player.SetSpeed(it, GlobalType.IncrementDecrement.DECREMENT) }
     fun toggleShuffle() = withPlayer { Player.SetShuffle(it) }
     fun cycleRepeat() = withPlayer { Player.SetRepeat(it, PlayerType.Repeat.CYCLE) }
+
+    /** Seeks a small step, if what's playing can seek. Returns whether it did */
+    fun seekStep(forward: Boolean): Boolean {
+        val state = _state.value
+        if (state.playerId < 0 || !state.canSeek) return false
+        run(Player.Seek(state.playerId, if (forward) Player.Seek.FORWARD else Player.Seek.BACKWARD))
+        return true
+    }
 
     fun seekTo(seconds: Int) {
         withPlayer { Player.Seek(it, PlayerType.PositionTime(seconds)) }

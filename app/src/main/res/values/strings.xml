@@ -518,6 +518,12 @@
     <string name="remote_send">Send</string>
     <string name="remote_send_done">Send and close</string>
     <string name="up_next">Up next</string>
+    <string name="remote_touchpad">Kodi touchpad</string>
+    <string name="remote_swipe">Swipe to move</string>
+    <string name="remote_hint">Tap to select · Hold for options</string>
+    <string name="remote_context">Context menu</string>
+    <string name="remote_buttons_mode">Buttons</string>
+    <string name="remote_swipe_mode">Swipe</string>
     <string name="playlist_empty_description">Use Queue on a movie, episode or song to add it here</string>
     <string name="open_player">Open player</string>
     <string name="sort_by_album">By album</string>
