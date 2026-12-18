@@ -376,7 +376,7 @@
     ]]></string>
     <string name="wizard_search_no_network_connection"><![CDATA[     Activeu la connexió a la xarxa abans de cerecar Centgres Multimèdia.<br/>     ]]></string>
     <string name="wizard_search_host_found"><![CDATA[
-	    S'han trobat aquests centres multimèdia a la xarxa.<br/><br/>
+	    S\'han trobat aquests centres multimèdia a la xarxa.<br/><br/>
 	    Seleccioneu-ne un o premeu <b>Següent</b> per afegir-ne manualment un de nou.
     ]]></string>
     <string name="wifi_network">Wi-Fi</string>
