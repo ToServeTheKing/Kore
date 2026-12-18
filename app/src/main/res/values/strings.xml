@@ -505,4 +505,16 @@
     <string name="preferred_youtube_addon_invidious" translatable="false">Invidious</string>
     <string name="preferred_youtube_addon_piped" translatable="false">Piped</string>
 
+    <!-- Compose redesign -->
+    <string name="nav_more">More</string>
+    <string name="media_centers">Media centers</string>
+    <string name="open_on_tv">Open on TV</string>
+    <string name="open_on_tv_description">Opens this section on the media center\'s screen</string>
+    <string name="keyboard">Keyboard</string>
+    <string name="volume">Volume</string>
+    <string name="switch_media_center">Switch media center</string>
+    <string name="manage_media_centers">Manage media centers</string>
+    <string name="subtitles_off">Off</string>
+    <string name="remote_send">Send</string>
+    <string name="remote_send_done">Send and close</string>
 </resources>

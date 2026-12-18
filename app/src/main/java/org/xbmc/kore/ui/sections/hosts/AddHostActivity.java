@@ -28,7 +28,7 @@ import org.xbmc.kore.databinding.ActivityHostWizardBinding;
 import org.xbmc.kore.host.HostInfo;
 import org.xbmc.kore.host.HostManager;
 import org.xbmc.kore.ui.BaseActivity;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 
 /**
  * Add host wizard.
@@ -155,7 +155,7 @@ public class AddHostActivity extends BaseActivity
      * Finish fragment callbacks
      */
     public void onAddHostFinish() {
-        Intent intent = new Intent(this, RemoteActivity.class)
+        Intent intent = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(intent);
     }

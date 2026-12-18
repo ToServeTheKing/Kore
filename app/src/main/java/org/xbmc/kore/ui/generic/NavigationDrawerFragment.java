@@ -53,7 +53,7 @@ import org.xbmc.kore.ui.sections.favourites.FavouritesActivity;
 import org.xbmc.kore.ui.sections.file.FileActivity;
 import org.xbmc.kore.ui.sections.hosts.HostManagerActivity;
 import org.xbmc.kore.ui.sections.localfile.LocalFileActivity;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 import org.xbmc.kore.ui.sections.settings.SettingsActivity;
 import org.xbmc.kore.ui.sections.video.MoviesActivity;
 import org.xbmc.kore.ui.sections.video.PVRActivity;
@@ -313,7 +313,7 @@ public class NavigationDrawerFragment extends Fragment {
 
         if (activity instanceof HostManagerActivity)
             return ACTIVITY_HOSTS;
-        else if (activity instanceof RemoteActivity)
+        else if (activity instanceof MainActivity)
             return ACTIVITY_REMOTE;
         else if (activity instanceof MoviesActivity)
             return ACTIVITY_MOVIES;
@@ -344,7 +344,7 @@ public class NavigationDrawerFragment extends Fragment {
     static {
         activityItemIdMap = new SparseArray<>(11);
         activityItemIdMap.put(ACTIVITY_HOSTS, HostManagerActivity.class);
-        activityItemIdMap.put(ACTIVITY_REMOTE, RemoteActivity.class);
+        activityItemIdMap.put(ACTIVITY_REMOTE, MainActivity.class);
         activityItemIdMap.put(ACTIVITY_MOVIES, MoviesActivity.class);
         activityItemIdMap.put(ACTIVITY_MUSIC, MusicActivity.class);
         activityItemIdMap.put(ACTIVITY_FAVOURITES, FavouritesActivity.class);

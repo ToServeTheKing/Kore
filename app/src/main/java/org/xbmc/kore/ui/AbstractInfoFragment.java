@@ -69,7 +69,7 @@ import org.xbmc.kore.jsonrpc.type.PlaylistType;
 import org.xbmc.kore.service.library.LibrarySyncService;
 import org.xbmc.kore.service.library.SyncItem;
 import org.xbmc.kore.service.library.SyncUtils;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 import org.xbmc.kore.utils.LogUtils;
 import org.xbmc.kore.utils.UIUtils;
 import org.xbmc.kore.utils.Utils;
@@ -466,7 +466,7 @@ abstract public class AbstractInfoFragment
         if (switchToRemote && fabPlay != null) {
             int cx = (fabPlay.getLeft() + fabPlay.getRight()) / 2;
             int cy = (fabPlay.getTop() + fabPlay.getBottom()) / 2;
-            final Intent launchIntent = new Intent(requireContext(), RemoteActivity.class);
+            final Intent launchIntent = new Intent(requireContext(), MainActivity.class);
 
             // Show the animation
             int endRadius = Math.max(binding.exitTransitionView.getHeight(), binding.exitTransitionView.getWidth());

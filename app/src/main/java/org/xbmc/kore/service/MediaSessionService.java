@@ -41,7 +41,7 @@ import org.xbmc.kore.host.HostManager;
 import org.xbmc.kore.jsonrpc.method.Player;
 import org.xbmc.kore.jsonrpc.type.ListType;
 import org.xbmc.kore.jsonrpc.type.PlayerType;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 import org.xbmc.kore.utils.CharacterDrawable;
 import org.xbmc.kore.utils.LogUtils;
 import org.xbmc.kore.utils.RemoteVolumeProviderCompat;
@@ -139,7 +139,7 @@ public class MediaSessionService extends Service
 
         // Create the intent to start the remote when the user taps the notification
         TaskStackBuilder stackBuilder = TaskStackBuilder.create(this);
-        stackBuilder.addNextIntentWithParentStack(new Intent(this, RemoteActivity.class));
+        stackBuilder.addNextIntentWithParentStack(new Intent(this, MainActivity.class));
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         remoteStartPendingIntent = stackBuilder.getPendingIntent(0, flags);
 

@@ -41,7 +41,7 @@ import org.xbmc.kore.R;
 import org.xbmc.kore.Settings;
 import org.xbmc.kore.host.HostManager;
 import org.xbmc.kore.service.MediaSessionService;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 import org.xbmc.kore.utils.LogUtils;
 import org.xbmc.kore.utils.UIUtils;
 import org.xbmc.kore.utils.Utils;
@@ -151,7 +151,7 @@ public class SettingsFragment extends PreferenceFragmentCompat
             key.equals((Settings.getRemoteBarItemsPrefKey(hostId)))) {
             // restart to apply new theme (actually build an entirely new task stack)
             TaskStackBuilder.create(ctx)
-                            .addNextIntent(new Intent(ctx, RemoteActivity.class))
+                            .addNextIntent(new Intent(ctx, MainActivity.class))
                             .addNextIntent(new Intent(ctx, SettingsActivity.class))
                             .startActivities();
         }

@@ -1,16 +1,19 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
 
 def getVersionName = { ->
-    def stdout = new ByteArrayOutputStream()
-    exec {
+    return providers.exec {
         commandLine 'git', 'describe', '--tags', '--always'
-        standardOutput = stdout
-    }
-    return stdout.toString().trim()
+    }.standardOutput.asText.get().trim()
 }
 
 android {
-    compileSdk 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId "org.xbmc.kore"
@@ -56,15 +59,17 @@ android {
                 zipAlignEnabled true
             }
             minifyEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
     buildFeatures {
         viewBinding true
+        buildConfig true
+        compose true
     }
 
-    packagingOptions {
+    packaging {
         resources {
             excludes += ['META-INF/DEPENDENCIES', 'META-INF/NOTICE', 'META-INF/LICENSE', 'META-INF/LICENSE.txt', 'META-INF/NOTICE.txt']
         }
@@ -114,16 +119,40 @@ dependencies {
     // Jackson v2.13 kept. v2.14 and later require minSDK >= 26
     // https://github.com/FasterXML/jackson/wiki/Jackson-Releases
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.13.5'
-    implementation 'com.squareup.okhttp3:okhttp:5.4.0'
+    implementation 'com.squareup.okhttp3:okhttp:5.5.1'
     // Ignore the new version warning as it refers to v2.71... which is older on maven
     implementation 'com.squareup.picasso:picasso:2.8'
     implementation 'org.greenrobot:eventbus:3.3.1'
     implementation 'org.jmdns:jmdns:3.6.5'
-    implementation 'at.blogc:expandabletextview:1.0.5'
+    implementation('at.blogc:expandabletextview:1.0.5') {
+        // Only needs the pre-AndroidX annotations jar, which isn't used at runtime
+        exclude group: 'com.android.support', module: 'support-annotations'
+    }
     implementation 'com.simplecityapps:recyclerview-fastscroll:2.0.1'
     implementation 'org.nanohttpd:nanohttpd:2.3.1'
 
     implementation fileTree(dir: 'libs', include: ['*.jar'])
+
+    // Compose UI
+    def composeBom = platform('androidx.compose:compose-bom:2026.12.00')
+    implementation composeBom
+    androidTestImplementation composeBom
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material3:material3-adaptive-navigation-suite'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'androidx.navigation:navigation-compose:2.10.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.11.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+    implementation 'io.coil-kt.coil3:coil-compose:3.7.0'
+    implementation 'io.coil-kt.coil3:coil-network-okhttp:3.7.0'
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 
     androidTestImplementation 'androidx.test.ext:junit:1.3.0'
     androidTestImplementation 'androidx.test:rules:1.7.0'
@@ -140,19 +169,19 @@ dependencies {
     debugImplementation 'junit:junit:4.13.2'
 }
 
-def adb = android.getAdbExecutable().toString()
-afterEvaluate {
-    tasks.register('grantAnimationPermissionDev', Exec) {
-        dependsOn installDebug
-        doFirst {
-            println("Executing: $adb shell pm grant $android.defaultConfig.applicationId android.permission.SET_ANIMATION_SCALE")
-            commandLine "$adb shell pm grant $android.defaultConfig.applicationId android.permission.SET_ANIMATION_SCALE".split(' ')
-        }
+def adb = androidComponents.sdkComponents.adb
+tasks.register('grantAnimationPermissionDev', Exec) {
+    dependsOn 'installDebug'
+    def appId = android.defaultConfig.applicationId
+    doFirst {
+        println("Executing: adb shell pm grant $appId android.permission.SET_ANIMATION_SCALE")
     }
-    tasks.each { task ->
-        if (task.name.startsWith('connectedDebugAndroidTest')) {
-            task.dependsOn grantAnimationPermissionDev
-        }
+    commandLine adb.get().asFile.absolutePath, 'shell', 'pm', 'grant', appId,
+                'android.permission.SET_ANIMATION_SCALE'
+}
+tasks.configureEach { task ->
+    if (task.name.startsWith('connectedDebugAndroidTest')) {
+        task.dependsOn 'grantAnimationPermissionDev'
     }
 }
 

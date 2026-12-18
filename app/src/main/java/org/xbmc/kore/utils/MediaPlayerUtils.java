@@ -31,7 +31,7 @@ import org.xbmc.kore.jsonrpc.ApiCallback;
 import org.xbmc.kore.jsonrpc.method.Player;
 import org.xbmc.kore.jsonrpc.method.Playlist;
 import org.xbmc.kore.jsonrpc.type.PlaylistType;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 
 import java.util.ArrayList;
 
@@ -59,7 +59,7 @@ public class MediaPlayerUtils {
                         .getBoolean(Settings.KEY_PREF_SWITCH_TO_REMOTE_AFTER_MEDIA_START,
                                 Settings.DEFAULT_PREF_SWITCH_TO_REMOTE_AFTER_MEDIA_START);
                 if (switchToRemote) {
-                    Intent launchIntent = new Intent(context, RemoteActivity.class);
+                    Intent launchIntent = new Intent(context, MainActivity.class);
                     context.startActivity(launchIntent);
                 } else {
                     UIUtils.showSnackbar(fragment.getView(), R.string.now_playing);

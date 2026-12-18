@@ -34,7 +34,7 @@ import org.xbmc.kore.jsonrpc.type.ApplicationType;
 import org.xbmc.kore.jsonrpc.type.PlaylistType;
 import org.xbmc.kore.ui.sections.hosts.AddHostActivity;
 import org.xbmc.kore.ui.sections.localfile.HttpApp;
-import org.xbmc.kore.ui.sections.remote.RemoteActivity;
+import org.xbmc.kore.ui.compose.MainActivity;
 import org.xbmc.kore.utils.HostProbeTracker;
 import org.xbmc.kore.utils.LogUtils;
 import org.xbmc.kore.ui.BaseActivity;
@@ -53,7 +53,7 @@ import java.util.regex.Pattern;
 /**
  * Auxiliary activity with no UI that handles share intents to Play or Queue an item on Kodi.
  * Decodes the passed intent, determine which methods to call on Kodi, sends the appropriate calls
- * and opens the {@link RemoteActivity} if necessary.
+ * and opens the {@link MainActivity} if necessary.
  */
 public class ShareOpenActivity extends Activity {
     private static final String TAG = LogUtils.makeLogTag(ShareOpenActivity.class);
@@ -85,7 +85,7 @@ public class ShareOpenActivity extends Activity {
             || savedInstanceState != null) {
             LogUtils.LOGD(TAG, "Ignoring stale share intent (relaunched from history or restored): "
                                + getIntent());
-            startActivity(new Intent(this, RemoteActivity.class));
+            startActivity(new Intent(this, MainActivity.class));
             finish();
             return;
         }
@@ -323,7 +323,7 @@ public class ShareOpenActivity extends Activity {
     }
 
     private void openRemote() {
-        startActivity(new Intent(this, RemoteActivity.class));
+        startActivity(new Intent(this, MainActivity.class));
         finish();
     }
 
@@ -393,7 +393,7 @@ public class ShareOpenActivity extends Activity {
                                         .show();
                                 // Don't display Kore after queueing from another app, otherwise start the remote
                                 if (!queue)
-                                    startActivity(new Intent(context, RemoteActivity.class)
+                                    startActivity(new Intent(context, MainActivity.class)
                                                   .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
                                 // Always finish as we don't have anything to show
                                 finish();
