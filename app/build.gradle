@@ -19,8 +19,9 @@ android {
         applicationId "org.xbmc.kore"
         minSdkVersion 24
         targetSdkVersion 34
-        versionCode 33
-        versionName = getVersionName()
+        // CI builds pass their own version, so each build is newer than the last and matches its release
+        versionCode = (project.findProperty('koreVersionCode') ?: '33') as Integer
+        versionName = project.findProperty('koreVersionName') ?: getVersionName()
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
 
         def supportedLocales = ["en",

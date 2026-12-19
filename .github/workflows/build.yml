@@ -5,9 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Builds from this branch replace the "latest" pre-release, so its APK is always the newest one
+# Each build from this branch is published as its own release, with a version that goes up every time, so
+# update checkers such as Obtainium can follow it. The newest few are kept.
 env:
   LATEST_BRANCH: compose-redesign
+  KEEP_RELEASES: 10
 
 jobs:
   build:
@@ -17,6 +19,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The tags, for the version the build is named after
+          fetch-depth: 0
 
       - name: Set up Java
         uses: actions/setup-java@v6
@@ -37,29 +42,38 @@ jobs:
           mkdir -p ~/.android
           echo "$DEBUG_KEYSTORE" | base64 --decode > ~/.android/debug.keystore
 
+      # The last Kore release plus this build's number, as in 3.1.0-build.58. The version code goes up with
+      # every build, so a phone takes each one as an update
+      - name: Work out the version
+        run: |
+          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-build.*' 2>/dev/null || echo v0.0.0)
+          echo "VERSION=${base#v}-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+
       - name: Build and test
-        run: ./gradlew assembleFast testDebugUnitTest
+        run: ./gradlew assembleFast testDebugUnitTest -PkoreVersionName="$VERSION" -PkoreVersionCode="$VERSION_CODE"
 
       - name: Name the APK
-        run: |
-          short=$(git rev-parse --short HEAD)
-          echo "SHORT_SHA=$short" >> "$GITHUB_ENV"
-          cp app/build/outputs/apk/fast/app-fast.apk "kore-$short.apk"
+        run: cp app/build/outputs/apk/fast/app-fast.apk "kore-$VERSION.apk"
 
       - name: Save the APK
         uses: actions/upload-artifact@v7
         with:
-          name: kore-${{ env.SHORT_SHA }}
-          path: kore-${{ env.SHORT_SHA }}.apk
+          name: kore-${{ env.VERSION }}
+          path: kore-${{ env.VERSION }}.apk
 
-      - name: Update the latest pre-release
+      - name: Publish the release
         if: github.event_name != 'pull_request' && github.ref_name == env.LATEST_BRANCH
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp "kore-$SHORT_SHA.apk" kore-latest.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest kore-latest.apk "kore-$SHORT_SHA.apk" \
-            --prerelease --target "$GITHUB_SHA" \
-            --title "Latest build ($LATEST_BRANCH, $SHORT_SHA)" \
-            --notes "Built from $LATEST_BRANCH at $GITHUB_SHA. A test build, signed with the debug key: install kore-latest.apk."
+          gh release create "v$VERSION" "kore-$VERSION.apk" \
+            --target "$GITHUB_SHA" --latest \
+            --title "Kore $VERSION" \
+            --notes "$(git log -1 --format=%s) ($LATEST_BRANCH at ${GITHUB_SHA::7}). A test build, signed with the debug key."
+          # The old single "latest" pre-release, from before builds had their own releases
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          # Keep the newest few builds
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' \
+            | grep -- '-build\.' | tail -n +$((KEEP_RELEASES + 1)) \
+            | xargs -r -I{} gh release delete {} --yes --cleanup-tag
