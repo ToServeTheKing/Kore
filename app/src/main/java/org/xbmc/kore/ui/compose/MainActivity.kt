@@ -23,6 +23,7 @@ import androidx.activity.viewModels
 import coil3.compose.setSingletonImageLoaderFactory
 import org.xbmc.kore.data.PlayerViewModel
 import org.xbmc.kore.data.koreImageLoader
+import org.xbmc.kore.widget.NowPlayingWidgets
 import org.xbmc.kore.host.HostManager
 import org.xbmc.kore.ui.BaseActivity
 import org.xbmc.kore.ui.generic.VolumeControllerDialogFragmentListener
@@ -36,6 +37,11 @@ import org.xbmc.kore.ui.sections.hosts.AddHostActivity
 class MainActivity : BaseActivity() {
     private val playerViewModel: PlayerViewModel by viewModels()
 
+    companion object {
+        /** Boolean extra: show the full player once the app is open, as when tapping the home screen widget */
+        const val EXTRA_OPEN_PLAYER = "org.xbmc.kore.extra.OPEN_PLAYER"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -47,11 +53,26 @@ class MainActivity : BaseActivity() {
             return
         }
 
+        handleIntent(intent)
+        NowPlayingWidgets.updatePickerPreview(this)
+
         setContent {
             setSingletonImageLoaderFactory { context -> koreImageLoader(context) }
             KoreTheme {
                 KoreApp(playerViewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_PLAYER)
+            playerViewModel.requestOpenPlayer()
         }
     }
 

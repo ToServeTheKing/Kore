@@ -47,6 +47,7 @@ import org.xbmc.kore.utils.LogUtils;
 import org.xbmc.kore.utils.RemoteVolumeProviderCompat;
 import org.xbmc.kore.utils.UIUtils;
 import org.xbmc.kore.utils.Utils;
+import org.xbmc.kore.widget.NowPlayingWidgets;
 
 /**
  * This service creates and updates a {@link android.support.v4.media.session.MediaSessionCompat} and a
@@ -276,6 +277,7 @@ public class MediaSessionService extends Service
     public void onPlayerPlay(PlayerType.GetActivePlayersReturnType getActivePlayerResult,
                              PlayerType.PropertyValue getPropertiesResult,
                              ListType.ItemsAll getItemResult) {
+        NowPlayingWidgets.publishItem(this, getItemResult, getPropertiesResult, true);
         notifyPlaying(getActivePlayerResult, getPropertiesResult, getItemResult);
         if (callStateListener != null) {
             callStateListener.onPlay(getActivePlayerResult.playerid);
@@ -286,6 +288,7 @@ public class MediaSessionService extends Service
     public void onPlayerPause(PlayerType.GetActivePlayersReturnType getActivePlayerResult,
                               PlayerType.PropertyValue getPropertiesResult,
                               ListType.ItemsAll getItemResult) {
+        NowPlayingWidgets.publishItem(this, getItemResult, getPropertiesResult, false);
         notifyPlaying(getActivePlayerResult, getPropertiesResult, getItemResult);
         if (callStateListener != null) {
             callStateListener.onPause(getActivePlayerResult.playerid);
@@ -295,6 +298,7 @@ public class MediaSessionService extends Service
     private final Handler stopHandler = new Handler(Looper.myLooper());
     @Override
     public void onPlayerStop() {
+        NowPlayingWidgets.publishItem(this, null, null, false);
         notifyNothingPlaying();
 
         // Stop service if nothing starts in a couple of seconds

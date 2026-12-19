@@ -36,6 +36,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -43,6 +46,9 @@ import org.xbmc.kore.eventclient.ButtonCodes
 import org.xbmc.kore.eventclient.EventServerConnection
 import org.xbmc.kore.eventclient.PacketBUTTON
 import org.xbmc.kore.host.HostConnectionObserver
+import org.xbmc.kore.service.MediaSessionService
+import org.xbmc.kore.widget.NowPlayingWidgets
+import org.xbmc.kore.widget.WidgetSnapshot
 import org.xbmc.kore.host.HostInfo
 import org.xbmc.kore.host.actions.GetPlaylist
 import org.xbmc.kore.host.HostManager
@@ -223,6 +229,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     val messages: SharedFlow<UiMessage> = _messages
 
     private val connection get() = hostManager.connection
+
+    private val _openPlayer = MutableStateFlow(false)
+    /** Whether something outside the app, such as the home screen widget, asked to show the full player */
+    val openPlayer: StateFlow<Boolean> = _openPlayer.asStateFlow()
+    fun requestOpenPlayer() { _openPlayer.value = true }
+    fun openPlayerHandled() { _openPlayer.value = false }
+
+    init {
+        // Home screen widgets follow what the app sees while it's open
+        viewModelScope.launch {
+            // Only what a connected media center reports, or that there is none: the state before connecting says
+            // nothing about either
+            _state.filter { it.connection == ConnectionState.CONNECTED || hostManager.hostInfo == null }
+                .map { s ->
+                    if (hostManager.hostInfo == null) WidgetSnapshot(configured = false)
+                    else if (s.playback == PlaybackState.STOPPED || s.title.isEmpty()) WidgetSnapshot(hostName = s.hostName)
+                    else WidgetSnapshot.playing(s.hostName, s.title, s.subtitle, s.fanartUrl ?: s.artUrl,
+                                                s.playback == PlaybackState.PLAYING, s.timeSeconds, s.totalSeconds)
+                }
+                .distinctUntilChanged()
+                .collect { NowPlayingWidgets.publish(getApplication(), it) }
+        }
+    }
 
     /** (Re)starts observing the current host. Call when the screen starts, or after switching hosts */
     fun startObserving() {
@@ -471,54 +500,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     }
 
     /** Movies started but not finished, most recently played first */
-    suspend fun moviesInProgress(): List<InProgressItem> = try {
-        val hostInfo = hostManager.hostInfo
-        VideoLibrary.GetMovies(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsMovie.TITLE,
-                               VideoType.FieldsMovie.YEAR, VideoType.FieldsMovie.ART, VideoType.FieldsMovie.THUMBNAIL,
-                               VideoType.FieldsMovie.RESUME, VideoType.FieldsMovie.LASTPLAYED)
-            .await(connection).items
-            .sortedByDescending { it.lastplayed.orEmpty() }
-            .map { movie ->
-                InProgressItem(movie.title ?: movie.label ?: "", if (movie.year > 0) movie.year.toString() else "",
-                               hostInfo?.getImageUrl(movie.art?.fanart ?: movie.fanart ?: movie.thumbnail),
-                               movie.resume?.let { if (it.total > 0) (it.position / it.total).toFloat() else 0f } ?: 0f,
-                               PlaylistType.Item().apply { movieid = movie.movieid }, movieId = movie.movieid,
-                               lastPlayed = movie.lastplayed.orEmpty())
-            }
-    } catch (e: KodiException) {
-        emptyList()
-    }
-
-    /** Episodes started but not finished, most recently played first */
-    suspend fun episodesInProgress(): List<InProgressItem> = try {
-        val hostInfo = hostManager.hostInfo
-        VideoLibrary.GetEpisodes(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsEpisode.TITLE,
-                                 VideoType.FieldsEpisode.SHOWTITLE, VideoType.FieldsEpisode.SEASON,
-                                 VideoType.FieldsEpisode.EPISODE, VideoType.FieldsEpisode.THUMBNAIL,
-                                 VideoType.FieldsEpisode.RESUME, VideoType.FieldsEpisode.TVSHOWID,
-                                 VideoType.FieldsEpisode.LASTPLAYED)
-            .await(connection)
-            .sortedByDescending { it.lastplayed.orEmpty() }
-            .map { episode ->
-                InProgressItem(episode.title ?: episode.label ?: "",
-                               listOfNotNull(episode.showtitle, "S%02d E%02d".format(episode.season, episode.episode))
-                                   .joinToString(" · "),
-                               hostInfo?.getImageUrl(episode.thumbnail),
-                               episode.resume?.let { if (it.total > 0) (it.position / it.total).toFloat() else 0f } ?: 0f,
-                               PlaylistType.Item().apply { episodeid = episode.episodeid },
-                               tvshowId = episode.tvshowid, episodeId = episode.episodeid,
-                               lastPlayed = episode.lastplayed.orEmpty())
-            }
-    } catch (e: KodiException) {
-        emptyList()
-    }
 
     /** Everything started but not finished, movies and episodes together, most recently played first */
-    suspend fun inProgress(): List<InProgressItem> = coroutineScope {
-        val movies = async { moviesInProgress() }
-        val episodes = async { episodesInProgress() }
-        (movies.await() + episodes.await()).sortedByDescending { it.lastPlayed }
-    }
+    suspend fun inProgress(): List<InProgressItem> = loadInProgress(hostManager)
 
     /** Wakes the media center with a Wake-on-LAN packet, if its MAC address is known */
     fun wakeUp() {
@@ -694,8 +678,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     }
 
     override fun onPlayerPlay(player: PlayerType.GetActivePlayersReturnType,
-                              properties: PlayerType.PropertyValue, item: ListType.ItemsAll) =
+                              properties: PlayerType.PropertyValue, item: ListType.ItemsAll) {
         setNowPlaying(player, properties, item, PlaybackState.PLAYING)
+        // The playback notification and lock screen controls, which also keep the widget up to date in the
+        // background. Android refuses to start it while the app is in the background, which is fine: it starts
+        // the next time the app is open.
+        try {
+            MediaSessionService.startIfNotRunning(getApplication())
+        } catch (e: IllegalStateException) {
+        }
+    }
 
     override fun onPlayerPause(player: PlayerType.GetActivePlayersReturnType,
                                properties: PlayerType.PropertyValue, item: ListType.ItemsAll) =
@@ -810,32 +802,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             else -> return null
         }
     }
+}
 
-    private data class Description(val title: String, val subtitle: String, val art: String?)
+/** How the app names a playing item: its title, a subtitle, and the artwork to show */
+internal data class Description(val title: String, val subtitle: String, val art: String?)
 
-    private fun describe(item: ListType.ItemsAll): Description = when {
-        // Episodes played from the file browser aren't typed as episodes, but still have the show's name
-        item.type == ListType.ItemsAll.TYPE_EPISODE || !item.showtitle.isNullOrBlank() -> Description(
-            item.title ?: item.label ?: "",
-            listOfNotNull(item.showtitle?.takeIf { it.isNotBlank() },
-                          if (item.season > 0) "S%02d E%02d".format(item.season, item.episode) else null)
-                .joinToString(" · "),
-            item.thumbnail ?: item.fanart)
-        item.type == ListType.ItemsAll.TYPE_SONG -> Description(
-            item.title ?: item.label ?: "",
-            listOfNotNull(item.displayartist?.takeIf { it.isNotBlank() } ?: item.artist?.joinToString(", "), item.album)
-                .filter { it.isNotBlank() }.joinToString(" · "),
-            item.thumbnail ?: item.fanart)
-        item.type == ListType.ItemsAll.TYPE_MOVIE -> Description(
-            item.title ?: item.label ?: "",
-            listOfNotNull(if (item.year > 0) item.year.toString() else null, item.tagline)
-                .filter { it.isNotBlank() }.joinToString(" · "),
-            item.thumbnail ?: item.fanart)
-        item.type == ListType.ItemsAll.TYPE_CHANNEL -> Description(
-            item.label ?: item.title ?: "", item.channel ?: "", item.thumbnail ?: item.fanart)
-        else -> Description(
-            item.title?.takeIf { it.isNotBlank() } ?: item.label ?: "",
-            item.displayartist ?: "",
-            item.thumbnail ?: item.fanart)
-    }
+internal fun describe(item: ListType.ItemsAll): Description = when {
+    // Episodes played from the file browser aren't typed as episodes, but still have the show's name
+    item.type == ListType.ItemsAll.TYPE_EPISODE || !item.showtitle.isNullOrBlank() -> Description(
+        item.title ?: item.label ?: "",
+        listOfNotNull(item.showtitle?.takeIf { it.isNotBlank() },
+                      if (item.season > 0) "S%02d E%02d".format(item.season, item.episode) else null)
+            .joinToString(" · "),
+        item.thumbnail ?: item.fanart)
+    item.type == ListType.ItemsAll.TYPE_SONG -> Description(
+        item.title ?: item.label ?: "",
+        listOfNotNull(item.displayartist?.takeIf { it.isNotBlank() } ?: item.artist?.joinToString(", "), item.album)
+            .filter { it.isNotBlank() }.joinToString(" · "),
+        item.thumbnail ?: item.fanart)
+    item.type == ListType.ItemsAll.TYPE_MOVIE -> Description(
+        item.title ?: item.label ?: "",
+        listOfNotNull(if (item.year > 0) item.year.toString() else null, item.tagline)
+            .filter { it.isNotBlank() }.joinToString(" · "),
+        item.thumbnail ?: item.fanart)
+    item.type == ListType.ItemsAll.TYPE_CHANNEL -> Description(
+        item.label ?: item.title ?: "", item.channel ?: "", item.thumbnail ?: item.fanart)
+    else -> Description(
+        item.title?.takeIf { it.isNotBlank() } ?: item.label ?: "",
+        item.displayartist ?: "",
+        item.thumbnail ?: item.fanart)
 }

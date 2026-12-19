@@ -173,6 +173,13 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
     }?.also { lastTab = it } ?: lastTab
     val onRemote = currentDestination?.hasRoute(RemoteRoute::class) != false
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    val openPlayer by playerViewModel.openPlayer.collectAsStateWithLifecycle()
+    LaunchedEffect(openPlayer) {
+        if (openPlayer) {
+            showPlayer = true
+            playerViewModel.openPlayerHandled()
+        }
+    }
     var showHosts by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     // Only what the shell needs, so the playing time ticking doesn't recompose every screen
