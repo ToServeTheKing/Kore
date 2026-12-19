@@ -22,6 +22,7 @@ import android.view.MenuItem;
 
 import androidx.appcompat.widget.Toolbar;
 import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
 
 import org.xbmc.kore.R;
 import org.xbmc.kore.databinding.ActivityHostWizardBinding;
@@ -107,7 +108,7 @@ public class AddHostActivity extends BaseActivity
         args.putString(HostFragmentManualConfiguration.CANCEL_BUTTON_LABEL_ARG,
                 getString(R.string.previous));
         fragment.setArguments(args);
-        switchToFragment(fragment);
+        pushFragment(fragment);
     }
 
     public void onAddHostZeroconfFoundHost(HostInfo hostInfo) {
@@ -133,7 +134,7 @@ public class AddHostActivity extends BaseActivity
         args.putString(HostFragmentManualConfiguration.CANCEL_BUTTON_LABEL_ARG,
                 getString(R.string.previous));
         fragment.setArguments(args);
-        switchToFragment(fragment);
+        pushFragment(fragment);
     }
 
 
@@ -144,11 +145,18 @@ public class AddHostActivity extends BaseActivity
         HostManager hostManager = HostManager.getInstance(this);
         HostInfo newHostInfo = hostManager.addHost(hostInfo);
         hostManager.switchHost(newHostInfo);
+        // Done: going back from here shouldn't lead to the search again
+        getSupportFragmentManager().popBackStackImmediate(null, FragmentManager.POP_BACK_STACK_INCLUSIVE);
         switchToFragment(new AddHostFragmentFinish());
     }
 
     public void onHostManualConfigurationCancel() {
-        switchToFragment(new AddHostFragmentZeroconf());
+        // Back to the search as it was, with what it found, rather than searching again
+        if (getSupportFragmentManager().getBackStackEntryCount() > 0) {
+            getSupportFragmentManager().popBackStack();
+        } else {
+            switchToFragment(new AddHostFragmentZeroconf());
+        }
     }
 
     /**
@@ -158,6 +166,16 @@ public class AddHostActivity extends BaseActivity
         Intent intent = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(intent);
+    }
+
+    /** Shows [fragment] over the current one, which Back or Previous return to as it was */
+    private void pushFragment(Fragment fragment) {
+        getSupportFragmentManager()
+                .beginTransaction()
+                .replace(R.id.fragment_container, fragment)
+                .addToBackStack(null)
+                .setReorderingAllowed(true)
+                .commit();
     }
 
     private void switchToFragment(Fragment fragment) {

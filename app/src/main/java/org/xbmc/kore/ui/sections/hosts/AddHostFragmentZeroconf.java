@@ -86,8 +86,10 @@ public class AddHostFragmentZeroconf extends Fragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
-        // Launch discovery thread
-        startSearching();
+        // Coming back from manual configuration: show the search as it was, rather than searching again
+        if (searching) showSearching();
+        else if (results != null) showResults();
+        else startSearching();
     }
 
     @Override
@@ -109,6 +111,9 @@ public class AddHostFragmentZeroconf extends Fragment {
     // Whether the user cancelled the search
     private boolean searchCancelled = false;
     private final Object lock = new Object();
+    // Whether a search is running, and what the last one found. Kept while the view is away, on the back stack
+    private boolean searching = false;
+    private ServiceInfo[] results = null;
 
     /**
      * Starts the service discovery, setting up the UI accordingly
@@ -121,9 +126,13 @@ public class AddHostFragmentZeroconf extends Fragment {
 
         LogUtils.LOGD(TAG, "Starting service discovery...");
         searchCancelled = false;
+        searching = true;
+        results = null;
         final Handler handler = new Handler(Looper.getMainLooper());
+        final Context appContext = requireContext().getApplicationContext();
         final Thread searchThread = new Thread(() -> {
-            WifiManager wifiManager = (WifiManager)requireActivity().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            WifiManager wifiManager = (WifiManager) appContext.getSystemService(Context.WIFI_SERVICE);
+            ServiceInfo[] found = null;
 
             WifiManager.MulticastLock multicastLock = null;
             try {
@@ -141,29 +150,33 @@ public class AddHostFragmentZeroconf extends Fragment {
                               JmDNS.create();
 
                 // Get the json rpc service list
-                final ServiceInfo[] serviceInfos =
-                        jmDns.list(MDNS_XBMC_SERVICENAME, DISCOVERY_TIMEOUT);
-
-                synchronized (lock) {
-                    // If the user didn't cancel the search, and we are sill in the activity
-                    if (!searchCancelled && isAdded()) {
-                        handler.post(() -> {
-                            if ((serviceInfos == null) || (serviceInfos.length == 0)) {
-                                noHostFound();
-                            } else {
-                                foundHosts(serviceInfos);
-                            }
-                        });
-                    }
-                }
+                found = jmDns.list(MDNS_XBMC_SERVICENAME, DISCOVERY_TIMEOUT);
             } catch (IOException e) {
                 LogUtils.LOGD(TAG, "Got an IO Exception", e);
             } finally {
                 if (multicastLock != null)
                     multicastLock.release();
             }
+            // Kept even if the view is away (on the back stack), and shown when it's back. A failed search shows
+            // as nothing found, rather than searching forever
+            final ServiceInfo[] serviceInfos = (found == null) ? new ServiceInfo[0] : found;
+            handler.post(() -> {
+                synchronized (lock) {
+                    if (searchCancelled) return;
+                    searching = false;
+                    results = serviceInfos;
+                }
+                showResults();
+            });
         });
 
+        showSearching();
+        searchThread.start();
+    }
+
+    /** The search in progress, with a button to stop it */
+    private void showSearching() {
+        if (binding == null) return;
         binding.searchHostTitle.setText(R.string.searching);
         binding.searchHostMessage.setText(Html.fromHtml(getString(R.string.wizard_search_message)));
         binding.searchHostMessage.setMovementMethod(LinkMovementMethod.getInstance());
@@ -178,18 +191,25 @@ public class AddHostFragmentZeroconf extends Fragment {
         binding.includeWizardButtonBar.previous.setOnClickListener(v -> {
             synchronized (lock) {
                 searchCancelled = true;
-                noHostFound();
+                searching = false;
+                results = new ServiceInfo[0];
             }
+            noHostFound();
         });
+    }
 
-        searchThread.start();
+    /** What the last search found, or that it found nothing */
+    private void showResults() {
+        if (binding == null || results == null) return;
+        if (results.length == 0) noHostFound();
+        else foundHosts(results);
     }
 
     /**
      * No host was found, present messages and buttons
      */
     public void noHostFound() {
-        if (!isAdded()) return;
+        if (!isAdded() || binding == null) return;
 
         binding.searchHostTitle.setText(R.string.no_xbmc_found);
         binding.searchHostMessage.setText(Html.fromHtml(getString(R.string.wizard_search_no_host_found)));
@@ -212,7 +232,7 @@ public class AddHostFragmentZeroconf extends Fragment {
      * @param serviceInfos Service infos found
      */
     public void foundHosts(final ServiceInfo[] serviceInfos) {
-        if (!isAdded()) return;
+        if (!isAdded() || binding == null) return;
 
         LogUtils.LOGD(TAG, "Found hosts: " + serviceInfos.length);
         binding.searchHostTitle.setText(R.string.xbmc_found);
@@ -279,11 +299,12 @@ public class AddHostFragmentZeroconf extends Fragment {
      * Adapter used to show the hosts in the {@link GridView}
      */
     private class HostListAdapter extends ArrayAdapter<ServiceInfo> {
-        private final int kodiStatusConnectedColor;
+        private final int foundColor;
 
         public HostListAdapter(Context context, int resource, ServiceInfo[] objects) {
             super(context, resource, objects);
-            kodiStatusConnectedColor = MaterialColors.getColor(requireContext(), R.attr.kodiStatusConnected, null);
+            // Found, not connected: nothing has connected to it yet
+            foundColor = MaterialColors.getColor(requireContext(), android.R.attr.colorPrimary, null);
         }
 
         @Override
@@ -304,11 +325,11 @@ public class AddHostFragmentZeroconf extends Fragment {
             }
             ((TextView) convertView.findViewById(R.id.host_info)).setText(hostAddress);
             TextView hostConnectionStatus = convertView.findViewById(R.id.host_connection_status);
-            hostConnectionStatus.setText(R.string.connected_to_xbmc);
-            hostConnectionStatus.setTextColor(kodiStatusConnectedColor);
+            hostConnectionStatus.setText(R.string.wizard_zeroconf_found_on_network);
+            hostConnectionStatus.setTextColor(foundColor);
 
             ImageView statusIndicator = convertView.findViewById(R.id.status_indicator);
-            statusIndicator.setColorFilter(kodiStatusConnectedColor);
+            statusIndicator.setColorFilter(foundColor);
 
             // Remove context menu
             ImageView contextMenu = convertView.findViewById(R.id.list_context_menu);
