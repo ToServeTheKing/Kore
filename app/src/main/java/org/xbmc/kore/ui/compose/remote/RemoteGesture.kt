@@ -62,15 +62,17 @@ internal class RemoteGesture(
             else -> if (dy > 0) RemoteAction.DOWN else RemoteAction.UP
         }
         val elapsed = (time - lastStepTime).coerceAtLeast(1)
-        // A short initial stroke or reversal moves one item. Fast motion reduces
-        // the distance between subsequent steps, up to the dispatch rate limit.
-        val threshold = if (next != direction) {
-            max(slop, 14f)
-        } else {
-            val dpPerMs = distance / elapsed
-            (48f - 40f * dpPerMs).coerceIn(24f, 48f)
+        // A deliberate stroke moves one item, a wobble of the thumb doesn't. Starting or changing direction needs a
+        // clear axis, so a diagonal stroke doesn't flip between two directions. Keeping on in one direction steps
+        // every 72dp, down to 44dp when moving fast, and never faster than the dispatch rate limit.
+        val clearAxis = max(abs(dx), abs(dy)) >= AXIS_RATIO * minOf(abs(dx), abs(dy))
+        val threshold = when {
+            next == direction -> (72f - 40f * (distance / elapsed)).coerceIn(44f, 72f)
+            direction == null -> max(slop, FIRST_STEP)
+            else -> TURN_STEP
         }
-        val step = distance >= threshold && (direction == null || elapsed >= MIN_INTERVAL_MS)
+        val step = distance >= threshold && (next == direction || clearAxis) &&
+            (direction == null || elapsed >= MIN_INTERVAL_MS)
         if (step) {
             direction = next
             anchorX = x
@@ -111,7 +113,10 @@ internal class RemoteGesture(
 
     private companion object {
         const val EDGE = 24f
-        const val MIN_INTERVAL_MS = 32L
+        const val MIN_INTERVAL_MS = 80L
+        const val FIRST_STEP = 28f
+        const val TURN_STEP = 36f
+        const val AXIS_RATIO = 1.5f
         const val EDGE_DELAY_MS = 380L
         const val EDGE_REPEAT_MS = 100L
     }

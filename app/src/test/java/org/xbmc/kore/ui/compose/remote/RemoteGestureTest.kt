@@ -33,28 +33,38 @@ class RemoteGestureTest {
 
     @Test fun dominantAxisCanTurnAndReverseWithoutLifting() {
         val pad = touch()
-        assertEquals(RIGHT, pad.move(168f, 207f, 50))
-        assertEquals(LEFT, pad.move(152f, 205f, 120))
-        assertEquals(UP, pad.move(152f, 180f, 220))
-        assertEquals(DOWN, pad.move(155f, 200f, 300))
+        assertEquals(RIGHT, pad.move(180f, 205f, 50))
+        assertEquals(LEFT, pad.move(142f, 205f, 150))
+        assertEquals(UP, pad.move(142f, 160f, 250))
+        assertEquals(DOWN, pad.move(144f, 200f, 350))
         assertNull(pad.release())
     }
 
     @Test fun fasterMotionTakesMoreStepsForTheSameDistance() {
         fun steps(interval: Long): Int {
             val pad = touch()
-            return (1..12).count { pad.move(150f + 10f * it, 200f, it * interval) == RIGHT }
+            return (1..40).count { pad.move(150f + 10f * it, 200f, it * interval) == RIGHT }
         }
-        assertEquals(3, steps(100))
-        assertEquals(4, steps(20))
+        assertEquals(6, steps(100))
+        assertEquals(7, steps(20))
+    }
+
+    @Test fun smallWobblesAndDiagonalsDoNotStep() {
+        val pad = touch()
+        assertNull(pad.move(170f, 210f, 100))
+        assertNull(pad.move(172f, 222f, 200))
+        assertEquals(RIGHT, pad.move(190f, 210f, 300))
+        // A sideways drift while moving right isn't a turn until it's clearly vertical
+        assertNull(pad.move(205f, 235f, 450))
+        assertNull(pad.release())
     }
 
     @Test fun fastSamplesAreRateLimitedWithoutACatchUpBurst() {
         val pad = touch()
-        assertEquals(UP, pad.move(150f, 180f, 20))
+        assertEquals(UP, pad.move(150f, 170f, 20))
         assertNull(pad.move(150f, 120f, 26))
-        assertNull(pad.move(150f, 80f, 40))
-        assertEquals(UP, pad.move(150f, 40f, 70))
+        assertNull(pad.move(150f, 80f, 60))
+        assertEquals(UP, pad.move(150f, 40f, 110))
         assertNull(pad.release())
         assertNull(pad.timeout(1000))
     }

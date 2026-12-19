@@ -34,6 +34,29 @@ import androidx.compose.ui.semantics.stateDescription
 import org.xbmc.kore.data.ConnectionState
 import org.xbmc.kore.ui.compose.library.ContinueWatching
 import org.xbmc.kore.ui.compose.library.rememberInProgress
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material3.ripple
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.lerp
+import kotlin.math.abs
+import kotlin.math.sqrt
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -266,10 +289,7 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMov
                             handled
                         }
                     } else {
-                        BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 12.dp),
-                                           contentAlignment = Alignment.Center) {
-                            DPad(size = minOf(maxWidth, maxHeight, 340.dp), onKey = viewModel::press)
-                        }
+                        DPad(Modifier.fillMaxSize().padding(vertical = 12.dp), onKey = viewModel::press)
                     }
                 }
                 VolumeBar(state.volume, state.muted, viewModel::setVolume, viewModel::toggleMute,
@@ -417,62 +437,194 @@ private fun Modifier.remoteKey(key: RemoteKey, label: String, onKey: (RemoteKey)
 }
 
 /**
- * A large circular D-pad with the select button in the middle. The pressed direction lights up, and the select
- * button squishes into a rounder square while held
+ * The D-pad, the same rounded rectangle as the swipe pad. The whole surface responds: it's split corner to corner
+ * into four directions around OK, so there are no dead spots. Arrows repeat while held, faster the longer it's
+ * held, and sliding the thumb to another side turns without lifting. OK selects on release; holding it fills a
+ * ring and opens the context menu
  */
 @Composable
-private fun DPad(size: Dp, onKey: (RemoteKey) -> Unit) {
+private fun DPad(modifier: Modifier, onKey: (RemoteKey) -> Unit) {
+    val haptics = rememberRemoteHaptics()
+    val currentOnKey by rememberUpdatedState(onKey)
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
     var pressed by remember { mutableStateOf<RemoteKey?>(null) }
-    val primary = MaterialTheme.colorScheme.primary
-    // The lit wedge fades out after release, so remember the last direction
+    // The lit side fades out after release, so remember the last direction
     var lit by remember { mutableStateOf(RemoteKey.UP) }
     val glow by animateFloatAsState(if (pressed != null && pressed != RemoteKey.SELECT) 1f else 0f,
-                                    animationSpec = if (pressed != null) tween(60) else tween(300), label = "glow")
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.size(size),
-    ) {
-        Box(Modifier.fillMaxSize().drawBehind {
-            val start = when (lit) {
-                RemoteKey.RIGHT -> -45f
-                RemoteKey.DOWN -> 45f
-                RemoteKey.LEFT -> 135f
-                else -> 225f
+                                    if (pressed != null) tween(50) else tween(300), label = "glow")
+    val hold = remember { Animatable(0f) }
+    val shape = RoundedCornerShape(36.dp)
+    val padColor = colors.surfaceContainer
+    val outline = colors.outline
+    val primary = colors.primary
+    val selectLabel = stringResource(R.string.select)
+    val contextLabel = stringResource(R.string.remote_context)
+    val actions = listOf(R.string.up to RemoteKey.UP, R.string.down to RemoteKey.DOWN,
+                         R.string.left to RemoteKey.LEFT, R.string.right to RemoteKey.RIGHT)
+        .map { (label, key) -> CustomAccessibilityAction(stringResource(label)) { onKey(key); true } }
+
+    BoxWithConstraints(
+        modifier
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(lerp(padColor, primary, .07f), padColor)))
+            .border(1.dp, outline.copy(alpha = .28f), shape)
+            .clearAndSetSemantics {
+                role = Role.Button
+                contentDescription = selectLabel
+                onClick(selectLabel) { onKey(RemoteKey.SELECT); true }
+                onLongClick(contextLabel) { onKey(RemoteKey.CONTEXT_MENU); true }
+                customActions = actions
             }
-            drawArc(Brush.radialGradient(listOf(primary.copy(alpha = 0f), primary.copy(alpha = 0.28f * glow)),
-                                         center = center, radius = this.size.minDimension / 2),
-                    startAngle = start, sweepAngle = 90f, useCenter = true)
-        }) {
-            val onPressed = { key: RemoteKey -> { down: Boolean ->
-                if (down) { pressed = key; if (key != RemoteKey.SELECT) lit = key } else if (pressed == key) pressed = null
-            } }
-            DPadArrow(Icons.Rounded.KeyboardArrowUp, RemoteKey.UP, R.string.up, Alignment.TopCenter, onKey,
-                      pressed == RemoteKey.UP, onPressed(RemoteKey.UP))
-            DPadArrow(Icons.Rounded.KeyboardArrowDown, RemoteKey.DOWN, R.string.down, Alignment.BottomCenter, onKey,
-                      pressed == RemoteKey.DOWN, onPressed(RemoteKey.DOWN))
-            DPadArrow(Icons.Rounded.KeyboardArrowLeft, RemoteKey.LEFT, R.string.left, Alignment.CenterStart, onKey,
-                      pressed == RemoteKey.LEFT, onPressed(RemoteKey.LEFT))
-            DPadArrow(Icons.Rounded.KeyboardArrowRight, RemoteKey.RIGHT, R.string.right, Alignment.CenterEnd, onKey,
-                      pressed == RemoteKey.RIGHT, onPressed(RemoteKey.RIGHT))
-            val label = stringResource(R.string.select)
-            val selectPressed = pressed == RemoteKey.SELECT
-            val scale by animateFloatAsState(if (selectPressed) 0.9f else 1f,
-                                             spring(dampingRatio = 0.5f, stiffness = 800f), label = "select scale")
-            val corner by animateIntAsState(if (selectPressed) 32 else 50, spring(dampingRatio = 0.6f), label = "select shape")
-            val selectColor by animateColorAsState(
-                if (selectPressed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                label = "select color")
+            .pointerInput(Unit) {
+                val okRadius = { minOf(size.width, size.height) * OK_FRACTION / 2 + 8.dp.toPx() }
+                fun keyAt(position: Offset): RemoteKey {
+                    val dx = position.x - size.width / 2f
+                    val dy = position.y - size.height / 2f
+                    if (dx * dx + dy * dy <= okRadius().let { it * it }) return RemoteKey.SELECT
+                    // Corner to corner: compare against the diagonals of the pad, not 45°
+                    return if (abs(dx) / size.width >= abs(dy) / size.height) {
+                        if (dx > 0) RemoteKey.RIGHT else RemoteKey.LEFT
+                    } else {
+                        if (dy > 0) RemoteKey.DOWN else RemoteKey.UP
+                    }
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    var repeat: Job? = null
+                    fun press(key: RemoteKey, turned: Boolean) {
+                        pressed = key
+                        lit = key
+                        haptics(turned)
+                        currentOnKey(key)
+                        repeat?.cancel()
+                        repeat = scope.launch {
+                            delay(400)
+                            var interval = 140L
+                            while (true) {
+                                currentOnKey(key)
+                                haptics(true)
+                                delay(interval)
+                                interval = maxOf(40L, (interval * 0.88f).toLong())
+                            }
+                        }
+                    }
+                    val first = keyAt(down.position)
+                    if (first == RemoteKey.SELECT) {
+                        pressed = RemoteKey.SELECT
+                        haptics(false)
+                        var longPressed = false
+                        var cancelled = false
+                        val holding = scope.launch {
+                            hold.snapTo(0f)
+                            delay(120)
+                            hold.animateTo(1f, tween(380, easing = LinearEasing))
+                            longPressed = true
+                            haptics(false)
+                            currentOnKey(RemoteKey.CONTEXT_MENU)
+                        }
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            // Sliding off OK cancels it, like lifting off a button
+                            if (!cancelled && !longPressed && keyAt(change.position) != RemoteKey.SELECT) {
+                                cancelled = true
+                                holding.cancel()
+                                pressed = null
+                            }
+                        }
+                        holding.cancel()
+                        scope.launch { hold.animateTo(0f, tween(200)) }
+                        if (!longPressed && !cancelled) currentOnKey(RemoteKey.SELECT)
+                        pressed = null
+                    } else {
+                        var current = first
+                        press(first, turned = false)
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            val key = keyAt(change.position)
+                            if (key != RemoteKey.SELECT && key != current) {
+                                current = key
+                                press(key, turned = true)
+                            }
+                        }
+                        repeat?.cancel()
+                        pressed = null
+                    }
+                }
+            }
+            .drawBehind {
+                val c = center
+                val corners = listOf(Offset(0f, 0f), Offset(size.width, 0f), Offset(size.width, size.height),
+                                     Offset(0f, size.height))
+                // The lit side: a triangle from the middle out to its edge, brightest at the edge
+                if (glow > 0f) {
+                    val (a, b, edge) = when (lit) {
+                        RemoteKey.RIGHT -> Triple(corners[1], corners[2], Offset(size.width, c.y))
+                        RemoteKey.DOWN -> Triple(corners[2], corners[3], Offset(c.x, size.height))
+                        RemoteKey.LEFT -> Triple(corners[3], corners[0], Offset(0f, c.y))
+                        else -> Triple(corners[0], corners[1], Offset(c.x, 0f))
+                    }
+                    drawPath(Path().apply { moveTo(c.x, c.y); lineTo(a.x, a.y); lineTo(b.x, b.y); close() },
+                             Brush.linearGradient(listOf(primary.copy(alpha = 0f), primary.copy(alpha = .26f * glow)),
+                                                  start = c, end = edge))
+                }
+                // Faint lines along the diagonals, from OK out towards the corners, show where the sides meet
+                val ok = minOf(size.width, size.height) * OK_FRACTION / 2 + 14.dp.toPx()
+                val inset = 30.dp.toPx()
+                corners.forEach { corner ->
+                    val dx = corner.x - c.x
+                    val dy = corner.y - c.y
+                    val length = sqrt(dx * dx + dy * dy)
+                    val from = Offset(c.x + dx / length * ok, c.y + dy / length * ok)
+                    val to = Offset(corner.x - dx / length * inset, corner.y - dy / length * inset)
+                    drawLine(Brush.linearGradient(listOf(outline.copy(alpha = .22f), outline.copy(alpha = 0f)),
+                                                  start = from, end = to),
+                             from, to, strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                }
+            },
+    ) {
+        val okSize = minOf(maxWidth, maxHeight) * OK_FRACTION
+        DPadArrow(Icons.Rounded.KeyboardArrowUp, RemoteKey.UP, Alignment.TopCenter, pressed == RemoteKey.UP)
+        DPadArrow(Icons.Rounded.KeyboardArrowDown, RemoteKey.DOWN, Alignment.BottomCenter, pressed == RemoteKey.DOWN)
+        DPadArrow(Icons.Rounded.KeyboardArrowLeft, RemoteKey.LEFT, Alignment.CenterStart, pressed == RemoteKey.LEFT)
+        DPadArrow(Icons.Rounded.KeyboardArrowRight, RemoteKey.RIGHT, Alignment.CenterEnd, pressed == RemoteKey.RIGHT)
+
+        val selectPressed = pressed == RemoteKey.SELECT
+        val scale by animateFloatAsState(if (selectPressed) 0.92f else 1f,
+                                         spring(dampingRatio = 0.5f, stiffness = 800f), label = "select scale")
+        val selectColor by animateColorAsState(if (selectPressed) colors.primary else colors.primaryContainer,
+                                               label = "select color")
+        val ringWidth = with(density) { 3.dp.toPx() }
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .size(okSize + 16.dp)
+                .drawBehind {
+                    // Holding OK fills this ring; when it closes, the context menu opens
+                    if (hold.value > 0f) {
+                        drawArc(primary.copy(alpha = .25f), 0f, 360f, false,
+                                topLeft = Offset(ringWidth / 2, ringWidth / 2),
+                                size = Size(size.width - ringWidth, size.height - ringWidth),
+                                style = Stroke(ringWidth))
+                        drawArc(primary, -90f, 360f * hold.value, false,
+                                topLeft = Offset(ringWidth / 2, ringWidth / 2),
+                                size = Size(size.width - ringWidth, size.height - ringWidth),
+                                style = Stroke(ringWidth, cap = StrokeCap.Round))
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
             Surface(
-                shape = RoundedCornerShape(percent = corner),
+                shape = CircleShape,
                 color = selectColor,
-                contentColor = if (selectPressed) MaterialTheme.colorScheme.onPrimary
-                               else MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxSize(0.4f)
-                    .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .remoteKey(RemoteKey.SELECT, label, onKey, onPressed(RemoteKey.SELECT)),
+                contentColor = if (selectPressed) colors.onPrimary else colors.onPrimaryContainer,
+                modifier = Modifier.size(okSize).graphicsLayer { scaleX = scale; scaleY = scale },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text("OK", style = MaterialTheme.typography.titleLarge)
@@ -482,27 +634,26 @@ private fun DPad(size: Dp, onKey: (RemoteKey) -> Unit) {
     }
 }
 
+/** OK's diameter, as a share of the pad's shorter side */
+private const val OK_FRACTION = 0.36f
+
+/** An arrow near the middle of one edge, lighting up and nudging outwards while its side is pressed */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.DPadArrow(
-    icon: ImageVector, key: RemoteKey, @StringRes label: Int, alignment: Alignment, onKey: (RemoteKey) -> Unit,
-    pressed: Boolean, onPressed: (Boolean) -> Unit,
+    icon: ImageVector, key: RemoteKey, alignment: Alignment, pressed: Boolean,
 ) {
-    val description = stringResource(label)
     val tint by animateColorAsState(if (pressed) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant, label = "arrow tint")
     val nudge by animateDpAsState(if (pressed) 6.dp else 0.dp, spring(dampingRatio = 0.5f), label = "arrow nudge")
-    Box(
-        modifier = Modifier
-            .align(alignment)
-            .fillMaxSize(0.3f)
-            .remoteKey(key, description, onKey, onPressed),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint,
-             modifier = Modifier.size(48.dp).offset(
-                 x = when (key) { RemoteKey.LEFT -> -nudge; RemoteKey.RIGHT -> nudge; else -> 0.dp },
-                 y = when (key) { RemoteKey.UP -> -nudge; RemoteKey.DOWN -> nudge; else -> 0.dp }))
-    }
+    val scale by animateFloatAsState(if (pressed) 1.15f else 1f, spring(dampingRatio = 0.5f), label = "arrow scale")
+    Icon(icon, contentDescription = null, tint = tint,
+         modifier = Modifier
+             .align(alignment)
+             .padding(20.dp)
+             .size(44.dp)
+             .offset(x = when (key) { RemoteKey.LEFT -> -nudge; RemoteKey.RIGHT -> nudge; else -> 0.dp },
+                     y = when (key) { RemoteKey.UP -> -nudge; RemoteKey.DOWN -> nudge; else -> 0.dp })
+             .graphicsLayer { scaleX = scale; scaleY = scale })
 }
 
 /**
@@ -565,43 +716,78 @@ private fun VolumeBar(volume: Int, muted: Boolean, onVolume: (Int) -> Unit, onMu
     }
 }
 
-/** The secondary keys, with labels so it's clear what each does. Holding Info shows codec details */
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * The secondary keys as one connected group, matching the volume bar above it. Back, the one used most, stands out.
+ * A pressed key grows and rounds out while the others make room. Holding Info shows codec details
+ */
 @Composable
 private fun KeyRow(onKey: (RemoteKey) -> Unit) {
     val haptics = rememberRemoteHaptics()
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        listOf(
-            Triple(Icons.AutoMirrored.Rounded.ArrowBack, RemoteKey.BACK, R.string.back),
-            Triple(Icons.Rounded.Home, RemoteKey.HOME, R.string.home),
-            Triple(Icons.Rounded.Menu, RemoteKey.OSD, R.string.osd),
-            Triple(Icons.Rounded.Info, RemoteKey.INFO, R.string.info),
-            Triple(Icons.AutoMirrored.Rounded.ListAlt, RemoteKey.CONTEXT_MENU, R.string.context),
-        ).forEach { (icon, key, label) ->
-            val codecInfo = stringResource(R.string.codec_info)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            role = Role.Button,
-                            onClick = { haptics(false); onKey(key) },
-                            onLongClick = if (key == RemoteKey.INFO) ({ haptics(false); onKey(RemoteKey.CODEC_INFO) })
-                                          else null,
-                            onLongClickLabel = if (key == RemoteKey.INFO) codecInfo else null,
-                            hapticFeedbackEnabled = false,
-                        ),
-                ) {
-                    Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null) }
-                }
-                Text(stringResource(label), style = MaterialTheme.typography.labelMedium,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
-                     modifier = Modifier.padding(top = 4.dp))
-            }
+    val keys = listOf(
+        Triple(Icons.AutoMirrored.Rounded.ArrowBack, RemoteKey.BACK, R.string.back),
+        Triple(Icons.Rounded.Home, RemoteKey.HOME, R.string.home),
+        Triple(Icons.Rounded.Menu, RemoteKey.OSD, R.string.osd),
+        Triple(Icons.Rounded.Info, RemoteKey.INFO, R.string.info),
+        Triple(Icons.AutoMirrored.Rounded.ListAlt, RemoteKey.CONTEXT_MENU, R.string.context),
+    )
+    Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        keys.forEachIndexed { index, (icon, key, label) ->
+            GroupKey(icon, stringResource(label), first = index == 0, last = index == keys.lastIndex,
+                     accent = key == RemoteKey.BACK,
+                     onClick = { haptics(false); onKey(key) },
+                     onLongClick = if (key == RemoteKey.INFO) ({ haptics(false); onKey(RemoteKey.CODEC_INFO) }) else null,
+                     longClickLabel = if (key == RemoteKey.INFO) stringResource(R.string.codec_info) else null)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RowScope.GroupKey(icon: ImageVector, label: String, first: Boolean, last: Boolean, accent: Boolean,
+                              onClick: () -> Unit, onLongClick: (() -> Unit)?, longClickLabel: String?) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val colors = MaterialTheme.colorScheme
+    val bounce = spring<Float>(dampingRatio = 0.55f, stiffness = 900f)
+    val rest = if (accent) 1.35f else 1f
+    val weight by animateFloatAsState(if (pressed) rest + 0.3f else rest, bounce, label = "key width")
+    // The ends of the group are fully round, the joins between keys are tighter, and a pressed key rounds out
+    val inner by animateDpAsState(if (pressed) 32.dp else 10.dp, spring(dampingRatio = 0.6f, stiffness = 900f),
+                                  label = "key corners")
+    val outer = 32.dp
+    val container by animateColorAsState(when {
+        pressed -> colors.primary
+        accent -> colors.secondaryContainer
+        else -> colors.surfaceContainerHigh
+    }, if (pressed) tween(60) else tween(250), label = "key color")
+    val content by animateColorAsState(when {
+        pressed -> colors.onPrimary
+        accent -> colors.onSecondaryContainer
+        else -> colors.onSurfaceVariant
+    }, if (pressed) tween(60) else tween(250), label = "key content")
+    val shape = RoundedCornerShape(topStart = if (first) outer else inner, bottomStart = if (first) outer else inner,
+                                   topEnd = if (last) outer else inner, bottomEnd = if (last) outer else inner)
+    Box(
+        Modifier
+            .weight(weight)
+            .fillMaxHeight()
+            .clip(shape)
+            .background(container)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(color = content),
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = longClickLabel,
+                hapticFeedbackEnabled = false,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(22.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = content, maxLines = 1,
+                 softWrap = false, overflow = TextOverflow.Clip, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }
