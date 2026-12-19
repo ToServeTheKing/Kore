@@ -15,6 +15,47 @@
  */
 package org.xbmc.kore.ui.compose.components
 
+import androidx.compose.foundation.shape.CircleShape
+import android.os.SystemClock
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
+import kotlinx.coroutines.delay
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,6 +129,84 @@ fun formatTime(seconds: Int): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
+/** Play or pause, morphing between the two */
+@Composable
+fun PlayPauseIcon(playing: Boolean, modifier: Modifier = Modifier) {
+    AnimatedContent(
+        targetState = playing,
+        transitionSpec = {
+            (scaleIn(spring(dampingRatio = 0.55f, stiffness = 600f), initialScale = 0.4f) + fadeIn()) togetherWith
+                (scaleOut(targetScale = 0.4f) + fadeOut())
+        },
+        label = "play pause",
+    ) { isPlaying ->
+        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+             stringResource(if (isPlaying) R.string.pause else R.string.play), modifier)
+    }
+}
+
+/**
+ * With a sleep timer set, a ring around [content] (the play button) counting down to when playback stops: the
+ * time left, or what's left of the playing item
+ */
+@Composable
+fun SleepRing(state: PlayerState, viewModel: PlayerViewModel, shape: androidx.compose.ui.graphics.Shape,
+              content: @Composable () -> Unit) {
+    val timer by viewModel.sleepTimer.collectAsStateWithLifecycle()
+    val now by produceState(SystemClock.elapsedRealtime(), timer) {
+        while (timer != null) {
+            value = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    val current = timer
+    val remaining = when {
+        current == null -> 0f
+        current.endOfItem -> if (state.totalSeconds > 0) 1f - state.timeSeconds.toFloat() / state.totalSeconds else 1f
+        else -> ((current.endsAt - now).toFloat() / current.totalMillis).coerceIn(0f, 1f)
+    }
+    val shown by animateFloatAsState(remaining, tween(900), label = "sleep ring")
+    val color = MaterialTheme.colorScheme.tertiary
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.drawWithContent {
+        drawContent()
+        if (current != null) {
+            val stroke = 3.dp.toPx()
+            val inset = -5.dp.toPx()
+            val outline = shape.createOutline(size.copy(width = size.width - 2 * inset, height = size.height - 2 * inset),
+                                              layoutDirection, this)
+            translate(inset, inset) {
+                drawOutline(outline, track, style = Stroke(stroke))
+                // The remaining part, as a sweep clipped from the outline
+                clipPath(Path().apply { addOutline(outline) }.let { path ->
+                    val sweep = Path()
+                    val w = size.width - 2 * inset
+                    val h = size.height - 2 * inset
+                    sweep.moveTo(w / 2, h / 2)
+                    sweep.arcTo(androidx.compose.ui.geometry.Rect(-w, -h, 2 * w, 2 * h), -90f, 360f * shown, false)
+                    sweep.close()
+                    sweep
+                }) {
+                    drawOutline(outline, color, style = Stroke(stroke, cap = StrokeCap.Round))
+                }
+            }
+        }
+    }) { content() }
+}
+
+/** The playing item's progress: wavy while playing, calming to a flat line when paused */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun PlayerProgress(state: PlayerState, modifier: Modifier = Modifier) {
+    val amplitude by animateFloatAsState(if (state.playback == PlaybackState.PLAYING) 1f else 0f,
+                                         animationSpec = tween(600), label = "wave")
+    LinearWavyProgressIndicator(
+        progress = { if (state.totalSeconds > 0) state.timeSeconds.toFloat() / state.totalSeconds else 0f },
+        amplitude = { amplitude },
+        modifier = modifier,
+    )
+}
+
 @Composable
 fun Artwork(url: String?, modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(16.dp)) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = shape,
@@ -108,29 +227,33 @@ fun Artwork(url: String?, modifier: Modifier, shape: androidx.compose.ui.graphic
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier,
+                   onSwitchHost: () -> Unit = {}) {
+    if (state.connection == ConnectionState.ERROR) {
+        OfflineBanner(state.hostName, viewModel.canWakeUp, onReconnect = viewModel::startObserving,
+                      onWakeUp = viewModel::wakeUp, onSwitch = onSwitchHost, modifier = modifier)
+        return
+    }
     val openLabel = stringResource(R.string.open_player)
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
+        // Nothing playing: one slim line, leaving the room to the pad
         if (!state.isActive) {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Tv, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(16.dp))
-                Column {
-                    Text(stringResource(R.string.nothing_playing), style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        when (state.connection) {
-                            ConnectionState.CONNECTED -> stringResource(R.string.connected_to, state.hostName)
-                            ConnectionState.CONNECTING -> stringResource(R.string.connecting)
-                            ConnectionState.ERROR -> stringResource(R.string.not_connected)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Tv, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                     modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    stringResource(R.string.nothing_playing) + " · " + when (state.connection) {
+                        ConnectionState.CONNECTED -> stringResource(R.string.connected_to, state.hostName)
+                        else -> stringResource(R.string.connecting)
+                    },
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             return@Card
         }
@@ -148,11 +271,11 @@ fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () ->
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                val playing = state.playback == PlaybackState.PLAYING
-                FilledIconButton(onClick = viewModel::playPause, modifier = Modifier.size(56.dp),
-                                 shapes = IconButtonDefaults.shapes()) {
-                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                         stringResource(if (playing) R.string.pause else R.string.play), Modifier.size(28.dp))
+                SleepRing(state, viewModel, CircleShape) {
+                    FilledIconButton(onClick = viewModel::playPause, modifier = Modifier.size(56.dp),
+                                     shapes = IconButtonDefaults.shapes()) {
+                        PlayPauseIcon(state.playback == PlaybackState.PLAYING, Modifier.size(28.dp))
+                    }
                 }
             }
             if (state.totalSeconds > 0) {
@@ -160,10 +283,7 @@ fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(formatTime(state.timeSeconds), style = MaterialTheme.typography.labelMedium,
                          color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LinearWavyProgressIndicator(
-                        progress = { state.timeSeconds.toFloat() / state.totalSeconds },
-                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                    )
+                    PlayerProgress(state, Modifier.weight(1f).padding(horizontal = 12.dp))
                     Text(formatTime(state.totalSeconds), style = MaterialTheme.typography.labelMedium,
                          color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -191,15 +311,14 @@ fun TransportControls(state: PlayerState, viewModel: PlayerViewModel, large: Boo
         IconButton(onClick = viewModel::rewind) {
             Icon(Icons.Rounded.FastRewind, stringResource(R.string.rewind))
         }
-        FilledIconButton(
-            onClick = viewModel::playPause,
-            modifier = if (large) Modifier.size(width = 96.dp, height = 80.dp) else Modifier.size(width = 80.dp, height = 64.dp),
-            shapes = IconButtonDefaults.shapes(),
-        ) {
-            val playing = state.playback == PlaybackState.PLAYING
-            Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                 stringResource(if (playing) R.string.pause else R.string.play),
-                 modifier = Modifier.size(if (large) 40.dp else 32.dp))
+        SleepRing(state, viewModel, RoundedCornerShape(if (large) 40.dp else 32.dp)) {
+            FilledIconButton(
+                onClick = viewModel::playPause,
+                modifier = if (large) Modifier.size(width = 96.dp, height = 80.dp) else Modifier.size(width = 80.dp, height = 64.dp),
+                shapes = IconButtonDefaults.shapes(),
+            ) {
+                PlayPauseIcon(state.playback == PlaybackState.PLAYING, Modifier.size(if (large) 40.dp else 32.dp))
+            }
         }
         IconButton(onClick = viewModel::fastForward) {
             Icon(Icons.Rounded.FastForward, stringResource(R.string.fast_forward))
@@ -235,20 +354,57 @@ fun VolumeAndOptions(state: PlayerState, viewModel: PlayerViewModel) {
     }
 }
 
+/** Seeking: while dragging, a bubble shows the time to seek to, with a light tick every tenth of the way */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SeekBar(state: PlayerState, onSeek: (Int) -> Unit) {
-    // While dragging, show the dragged position instead of the playing one
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
+    var lastTenth by remember { mutableStateOf(-1) }
+    val view = LocalView.current
+    val total = state.totalSeconds.toFloat().coerceAtLeast(1f)
     val position = if (dragging) dragValue else state.timeSeconds.toFloat()
+    val interaction = remember { MutableInteractionSource() }
     Column {
-        Slider(
-            value = position.coerceIn(0f, state.totalSeconds.toFloat()),
-            onValueChange = { dragging = true; dragValue = it },
-            onValueChangeFinished = { dragging = false; onSeek(dragValue.toInt()) },
-            valueRange = 0f..state.totalSeconds.toFloat(),
-            enabled = state.canSeek,
-        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val fraction = (position / total).coerceIn(0f, 1f)
+            Slider(
+                value = position.coerceIn(0f, total),
+                onValueChange = {
+                    val tenth = (it / total * 10).toInt()
+                    if (dragging && tenth != lastTenth) {
+                        view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+                                                   else HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    lastTenth = tenth
+                    dragging = true
+                    dragValue = it
+                },
+                onValueChangeFinished = { dragging = false; onSeek(dragValue.toInt()) },
+                valueRange = 0f..total,
+                enabled = state.canSeek,
+                interactionSource = interaction,
+                modifier = Modifier.padding(top = 36.dp),
+            )
+            // The time bubble, over the thumb
+            androidx.compose.animation.AnimatedVisibility(
+                visible = dragging,
+                enter = fadeIn() + scaleIn(transformOrigin = TransformOrigin(0.5f, 1f)),
+                exit = fadeOut() + scaleOut(transformOrigin = TransformOrigin(0.5f, 1f)),
+                modifier = Modifier.offset {
+                    val bubbleWidth = 72.dp.roundToPx()
+                    val x = (fraction * (maxWidth.toPx() - 20.dp.toPx()) + 10.dp.toPx() - bubbleWidth / 2f)
+                        .toInt().coerceIn(0, maxWidth.roundToPx() - bubbleWidth)
+                    IntOffset(x, 0)
+                },
+            ) {
+                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.inverseSurface,
+                        modifier = Modifier.width(72.dp)) {
+                    Text(formatTime(position.toInt()), style = MaterialTheme.typography.labelLarge,
+                         textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 6.dp))
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatTime(position.toInt()), style = MaterialTheme.typography.labelMedium,
                  color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -299,6 +455,8 @@ private fun StreamMenu(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 @Composable
 private fun MoreOptionsMenu(state: PlayerState, viewModel: PlayerViewModel) {
     var expanded by remember { mutableStateOf(false) }
+    var sleepMenu by remember { mutableStateOf(false) }
+    val timer by viewModel.sleepTimer.collectAsStateWithLifecycle()
     Box {
         IconButton(onClick = { expanded = true }) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.nav_more)) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -321,25 +479,91 @@ private fun MoreOptionsMenu(state: PlayerState, viewModel: PlayerViewModel) {
                 onClick = { viewModel.toggleShuffle() },
             )
             DropdownMenuItem(
+                text = { Text(stringResource(R.string.sleep_timer)) },
+                leadingIcon = { Icon(Icons.Rounded.Bedtime, null,
+                                     tint = if (timer != null) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { expanded = false; sleepMenu = true },
+            )
+            DropdownMenuItem(
                 text = { Text(stringResource(R.string.stop)) },
                 leadingIcon = { Icon(Icons.Rounded.Stop, null) },
                 onClick = { expanded = false; viewModel.stop() },
             )
         }
+        DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
+            Text(stringResource(R.string.sleep_timer), style = MaterialTheme.typography.titleSmall,
+                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            listOf(15, 30, 45, 60, 90).forEach { minutes ->
+                DropdownMenuItem(text = { Text(stringResource(R.string.sleep_timer_minutes, minutes)) },
+                                 onClick = { sleepMenu = false; viewModel.setSleepTimer(minutes) })
+            }
+            DropdownMenuItem(text = { Text(stringResource(R.string.sleep_timer_end_of_item)) },
+                             onClick = { sleepMenu = false; viewModel.setSleepTimer(0) })
+            if (timer != null) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.sleep_timer_off)) },
+                                 onClick = { sleepMenu = false; viewModel.setSleepTimer(null) })
+            }
+        }
     }
 }
 
-/** Compact player shown above the navigation bar while something plays. Tapping it opens the remote */
+/**
+ * Compact player shown above the navigation bar while something plays. Tap or swipe up to open the player,
+ * swipe sideways to skip
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MiniPlayer(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val offset = remember { Animatable(0f) }
+    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
+    // A little bump when something is added to the queue
+    val queueSize by viewModel.queue.collectAsStateWithLifecycle()
+    val bump = remember { Animatable(1f) }
+    var lastSize by remember { mutableStateOf(-1) }
+    LaunchedEffect(queueSize.size) {
+        if (lastSize >= 0 && queueSize.size > lastSize) {
+            bump.snapTo(1.06f)
+            bump.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 400f))
+        }
+        lastSize = queueSize.size
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(20.dp),
         modifier = modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpen),
+            .clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpen)
+            .pointerInput(Unit) {
+                var vertical = 0f
+                detectDragGestures(
+                    onDragStart = { vertical = 0f },
+                    onDragEnd = {
+                        scope.launch {
+                            val x = offset.value
+                            when {
+                                vertical < -threshold -> onOpen()
+                                x > threshold -> { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); viewModel.previous() }
+                                x < -threshold -> { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); viewModel.next() }
+                            }
+                            offset.animateTo(0f, spring(dampingRatio = 0.6f))
+                        }
+                    },
+                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                ) { change, drag ->
+                    change.consume()
+                    vertical += drag.y
+                    scope.launch { offset.snapTo(offset.value + drag.x * 0.6f) }
+                }
+            },
     ) {
-        Column {
+        Column(Modifier.graphicsLayer {
+            scaleX = bump.value
+            scaleY = bump.value
+            translationX = offset.value
+            alpha = 1f - (kotlin.math.abs(offset.value) / (threshold * 3)).coerceIn(0f, 0.5f)
+        }) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(state.artUrl, Modifier.size(48.dp))
                 Spacer(Modifier.width(12.dp))
@@ -351,18 +575,13 @@ fun MiniPlayer(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Uni
                              overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                val playing = state.playback == PlaybackState.PLAYING
                 FilledIconButton(onClick = viewModel::playPause, shapes = IconButtonDefaults.shapes()) {
-                    Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                         stringResource(if (playing) R.string.pause else R.string.play))
+                    PlayPauseIcon(state.playback == PlaybackState.PLAYING)
                 }
                 IconButton(onClick = viewModel::next) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next)) }
             }
             if (state.totalSeconds > 0) {
-                LinearWavyProgressIndicator(
-                    progress = { state.timeSeconds.toFloat() / state.totalSeconds },
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-                )
+                PlayerProgress(state, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
             }
         }
     }

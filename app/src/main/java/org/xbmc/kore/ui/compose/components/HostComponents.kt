@@ -15,6 +15,34 @@
  */
 package org.xbmc.kore.ui.compose.components
 
+import androidx.compose.animation.core.Animatable
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.xbmc.kore.data.HostStatus
+import org.xbmc.kore.host.HostInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -31,7 +59,6 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -61,34 +88,62 @@ import org.xbmc.kore.host.HostManager
 import org.xbmc.kore.ui.compose.openLegacy
 import org.xbmc.kore.ui.sections.hosts.HostManagerActivity
 
-/** The current media center, with a dot showing whether it's reachable. Opens the host switcher */
+/**
+ * The current media center, with a dot showing whether it's reachable. Tap opens the host switcher; a long press
+ * switches straight to the next media center, if there's more than one
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun HostChip(name: String, connection: ConnectionState, onClick: () -> Unit) {
-    val statusColor = when (connection) {
+fun HostChip(name: String, connection: ConnectionState, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+    val view = LocalView.current
+    val statusColor by animateColorAsState(when (connection) {
         ConnectionState.CONNECTED -> MaterialTheme.colorScheme.primary
         ConnectionState.CONNECTING -> MaterialTheme.colorScheme.tertiary
         ConnectionState.ERROR -> MaterialTheme.colorScheme.error
+    }, label = "status")
+    // The dot pulses while connecting
+    val pulseAlpha = remember { Animatable(1f) }
+    LaunchedEffect(connection) {
+        if (connection == ConnectionState.CONNECTING) {
+            pulseAlpha.animateTo(0.35f, infiniteRepeatable(tween(700), RepeatMode.Reverse))
+        } else pulseAlpha.snapTo(1f)
     }
     val status = stringResource(when (connection) {
         ConnectionState.CONNECTED -> R.string.connected_to
         ConnectionState.CONNECTING -> R.string.connecting
         ConnectionState.ERROR -> R.string.not_connected
     }, name)
-    FilterChip(
-        selected = false,
-        onClick = onClick,
-        label = { Text(name.ifEmpty { stringResource(R.string.xbmc_media_center) }, maxLines = 1) },
-        leadingIcon = {
-            Box(Modifier.size(10.dp).background(statusColor, CircleShape))
-        },
-        trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, contentDescription = status) },
-    )
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick?.let { {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                it()
+            } },
+            onLongClickLabel = if (onLongClick != null) stringResource(R.string.switch_media_center) else null,
+        ),
+    ) {
+        Row(Modifier.height(32.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).graphicsLayer {
+                alpha = pulseAlpha.value
+            }.background(statusColor, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            AnimatedContent(name, label = "host name") {
+                Text(it.ifEmpty { stringResource(R.string.xbmc_media_center) }, maxLines = 1,
+                     style = MaterialTheme.typography.labelLarge)
+            }
+            Icon(Icons.Rounded.ArrowDropDown, contentDescription = status)
+        }
+    }
 }
 
-/** Lists the media centers to switch between, and links to managing them */
+/** Lists the media centers to switch between, with whether each answers and what it's playing */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HostSwitcherSheet(onDismiss: () -> Unit, onSwitched: () -> Unit) {
+fun HostSwitcherSheet(onDismiss: () -> Unit, onSwitched: () -> Unit, status: suspend (HostInfo) -> HostStatus) {
     val context = LocalContext.current
     val hostManager = remember { HostManager.getInstance(context) }
     val hosts = remember { hostManager.hosts }
@@ -99,10 +154,32 @@ fun HostSwitcherSheet(onDismiss: () -> Unit, onSwitched: () -> Unit) {
              modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         Column {
             hosts.forEach { host ->
+                val hostStatus by produceState<HostStatus?>(null, host.id) { value = status(host) }
+                val dot by animateColorAsState(when (hostStatus?.reachable) {
+                    true -> MaterialTheme.colorScheme.primary
+                    false -> MaterialTheme.colorScheme.error
+                    null -> MaterialTheme.colorScheme.outline
+                }, label = "host status")
                 ListItem(
                     headlineContent = { Text(host.name) },
-                    supportingContent = { Text(host.address) },
-                    leadingContent = { Icon(Icons.Rounded.Dns, contentDescription = null) },
+                    supportingContent = {
+                        AnimatedContent(hostStatus, label = "host status text") { shown ->
+                            Text(when {
+                                shown == null -> stringResource(R.string.host_checking)
+                                !shown.reachable -> stringResource(R.string.host_unreachable)
+                                shown.playing != null -> shown.playing
+                                else -> stringResource(R.string.host_idle)
+                            }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    leadingContent = {
+                        Box {
+                            Icon(Icons.Rounded.Dns, contentDescription = null)
+                            Box(Modifier.align(Alignment.BottomEnd).size(10.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow, CircleShape)
+                                    .padding(2.dp).background(dot, CircleShape))
+                        }
+                    },
                     trailingContent = {
                         if (host.id == currentId) Icon(Icons.Rounded.Check, contentDescription = null,
                                                        tint = MaterialTheme.colorScheme.primary)
@@ -133,31 +210,78 @@ fun HostSwitcherSheet(onDismiss: () -> Unit, onSwitched: () -> Unit) {
 
 fun Modifier.clickableRow(onClick: () -> Unit) = this.clickable(onClick = onClick)
 
-/** Text to type into the media center, e.g. into a search field it's showing */
+private enum class SendStatus { IDLE, SENDING, SENT }
+
+/**
+ * Text to type into the media center, e.g. into a search field it's showing. What's typed goes to the TV as you
+ * type, with a line saying it's being sent and when the TV has it
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SendTextDialog(title: String, initialValue: String, onSend: (String, Boolean) -> Unit, onDismiss: () -> Unit) {
+fun SendTextDialog(title: String, initialValue: String, send: suspend (String, Boolean) -> Boolean,
+                   onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(initialValue) }
+    var status by remember { mutableStateOf(SendStatus.IDLE) }
     val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    // Send while typing, after a short pause
+    LaunchedEffect(text) {
+        if (text == initialValue) return@LaunchedEffect
+        delay(400)
+        status = SendStatus.SENDING
+        status = if (send(text, false)) SendStatus.SENT else SendStatus.IDLE
+    }
+    fun finish() {
+        scope.launch {
+            status = SendStatus.SENDING
+            if (send(text, true)) {
+                status = SendStatus.SENT
+                delay(500)
+                onDismiss()
+            } else status = SendStatus.IDLE
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onSend(text, true) }),
-                modifier = Modifier.focusRequester(focusRequester),
-            )
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { finish() }),
+                    modifier = Modifier.focusRequester(focusRequester),
+                )
+                AnimatedContent(status, label = "send status", modifier = Modifier.padding(top = 8.dp).height(24.dp)) { shown ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when (shown) {
+                            SendStatus.SENDING -> {
+                                LoadingIndicator(Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.sending_to_tv), style = MaterialTheme.typography.bodySmall,
+                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            SendStatus.SENT -> {
+                                Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.sent_to_tv), style = MaterialTheme.typography.bodySmall,
+                                     color = MaterialTheme.colorScheme.primary)
+                            }
+                            SendStatus.IDLE -> {}
+                        }
+                    }
+                }
+            }
         },
         confirmButton = {
-            TextButton(onClick = { onSend(text, true) }) { Text(stringResource(R.string.remote_send_done)) }
+            TextButton(onClick = { finish() }) { Text(stringResource(R.string.remote_send_done)) }
         },
         dismissButton = {
-            TextButton(onClick = { onSend(text, false) }) { Text(stringResource(R.string.remote_send)) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
 }

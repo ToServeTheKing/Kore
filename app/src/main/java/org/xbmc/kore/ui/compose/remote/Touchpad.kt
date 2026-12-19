@@ -15,6 +15,12 @@
  */
 package org.xbmc.kore.ui.compose.remote
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.isSpecified
+import kotlinx.coroutines.launch
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -73,8 +79,32 @@ import org.xbmc.kore.R
  * to seek. Ported from the swipe keypad in xbmc/Kore#1076 by Christian Thackston
  */
 @Composable
-internal fun Touchpad(modifier: Modifier, dispatch: (RemoteAction) -> Unit) {
-    val send by rememberUpdatedState(dispatch)
+internal fun Touchpad(modifier: Modifier, dispatch: (RemoteAction) -> Boolean) {
+    val handle by rememberUpdatedState(dispatch)
+    // Feedback, so it's clear the pad understood without looking at the TV: a trail under the finger, the edge
+    // swiped toward lighting up, and a ripple where tapped
+    val scope = rememberCoroutineScope()
+    val trail = remember { mutableStateListOf<Offset>() }
+    val trailAlpha = remember { Animatable(1f) }
+    var lastTouch by remember { mutableStateOf(Offset.Unspecified) }
+    var flashed by remember { mutableStateOf<RemoteAction?>(null) }
+    val flash = remember { Animatable(0f) }
+    var ripplePoint by remember { mutableStateOf(Offset.Unspecified) }
+    var rippleLong by remember { mutableStateOf(false) }
+    val ripple = remember { Animatable(1f) }
+    val send: (RemoteAction) -> Unit = { action ->
+        if (handle(action)) when (action) {
+            RemoteAction.SELECT, RemoteAction.CONTEXT -> {
+                ripplePoint = lastTouch
+                rippleLong = action == RemoteAction.CONTEXT
+                scope.launch { ripple.snapTo(0f); ripple.animateTo(1f, tween(if (rippleLong) 600 else 400)) }
+            }
+            else -> {
+                flashed = action
+                scope.launch { flash.snapTo(1f); flash.animateTo(0f, tween(380)) }
+            }
+        }
+    }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val enabled = lifecycle == Lifecycle.State.RESUMED && LocalWindowInfo.current.isWindowFocused
     val name = stringResource(R.string.remote_touchpad)
@@ -103,10 +133,25 @@ internal fun Touchpad(modifier: Modifier, dispatch: (RemoteAction) -> Unit) {
         }
         .pointerInput(enabled) {
             if (!enabled) return@pointerInput
-            detectRemoteGestures(onPosition = { touch = it }, send = { send(it) })
+            detectRemoteGestures(onPosition = { point ->
+                touch = point
+                if (point != null) {
+                    lastTouch = point
+                    if (trail.isEmpty()) scope.launch { trailAlpha.snapTo(1f) }
+                    trail.add(point)
+                    if (trail.size > 16) trail.removeAt(0)
+                } else {
+                    scope.launch {
+                        trailAlpha.animateTo(0f, tween(250))
+                        trail.clear()
+                    }
+                }
+            }, send = { send(it) })
         }, contentAlignment = Alignment.Center
     ) {
         PadSurface { touch }
+        PadFeedback(trail, { trailAlpha.value }, { flashed }, { flash.value }, { ripplePoint }, { rippleLong },
+                    { ripple.value })
         if (idle) {
             val textHeight = maxHeight / LocalDensity.current.fontScale
             Column(Modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -218,6 +263,54 @@ private fun PadSurface(touch: () -> Offset?) {
             ), 90.dp.toPx(), point)
             drawCircle(colors.primary, 26.dp.toPx(), point, style = Stroke(2.dp.toPx()))
             drawCircle(colors.primary, 5.dp.toPx(), point)
+        }
+    }
+}
+
+/** The swipe trail, the edge flash and the tap ripple, drawn over the pad */
+@Composable
+private fun PadFeedback(trail: List<Offset>, trailAlpha: () -> Float, flashed: () -> RemoteAction?, flash: () -> Float,
+                        ripplePoint: () -> Offset, rippleLong: () -> Boolean, ripple: () -> Float) {
+    val colors = MaterialTheme.colorScheme
+    Canvas(Modifier.fillMaxSize()) {
+        // The trail thickens and brightens toward the finger
+        val alpha = trailAlpha()
+        if (trail.size > 1 && alpha > 0f) {
+            for (i in 1 until trail.size) {
+                val f = i.toFloat() / trail.size
+                drawLine(colors.primary.copy(alpha = 0.5f * f * alpha), trail[i - 1], trail[i],
+                         strokeWidth = (2f + 8f * f).dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+        // The edge the swipe went toward
+        val f = flash()
+        val action = flashed()
+        if (f > 0f && action != null) {
+            val band = 56.dp.toPx()
+            val color = (if (action == RemoteAction.SEEK_BACK || action == RemoteAction.SEEK_FORWARD) colors.tertiary
+                         else colors.primary).copy(alpha = 0.4f * f)
+            when (action) {
+                RemoteAction.LEFT, RemoteAction.SEEK_BACK -> drawRect(
+                    Brush.horizontalGradient(listOf(color, Color.Transparent), 0f, band), size = size.copy(width = band))
+                RemoteAction.RIGHT, RemoteAction.SEEK_FORWARD -> drawRect(
+                    Brush.horizontalGradient(listOf(Color.Transparent, color), size.width - band, size.width),
+                    topLeft = Offset(size.width - band, 0f), size = size.copy(width = band))
+                RemoteAction.UP -> drawRect(
+                    Brush.verticalGradient(listOf(color, Color.Transparent), 0f, band), size = size.copy(height = band))
+                RemoteAction.DOWN -> drawRect(
+                    Brush.verticalGradient(listOf(Color.Transparent, color), size.height - band, size.height),
+                    topLeft = Offset(0f, size.height - band), size = size.copy(height = band))
+                else -> {}
+            }
+        }
+        // A ripple where tapped; a slower, larger one for a long press
+        val r = ripple()
+        val point = ripplePoint()
+        if (r < 1f && point.isSpecified) {
+            val max = (if (rippleLong()) 140.dp else 90.dp).toPx()
+            drawCircle(colors.primary.copy(alpha = 0.35f * (1f - r)), 20.dp.toPx() + (max - 20.dp.toPx()) * r, point)
+            drawCircle(colors.primary.copy(alpha = 0.8f * (1f - r)), 20.dp.toPx() + (max - 20.dp.toPx()) * r, point,
+                       style = Stroke(2.dp.toPx()))
         }
     }
 }

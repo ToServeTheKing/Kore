@@ -105,7 +105,13 @@ data class LibraryItem(
     val details: Bundle,
 )
 
-data class LibraryQuery(val search: String = "", val hideWatched: Boolean = false, val sort: LibrarySort)
+data class LibraryQuery(val search: String = "", val hideWatched: Boolean = false, val sort: LibrarySort,
+                        val genre: String? = null, val decade: Int? = null) {
+    val filtered get() = genre != null || decade != null
+}
+
+/** What the movie filters can offer: the library's genres and decades */
+data class LibraryFacets(val genres: List<String> = emptyList(), val decades: List<Int> = emptyList())
 
 data class LibraryState(
     val items: List<LibraryItem> = emptyList(),
@@ -162,6 +168,29 @@ class LibraryViewModel(application: Application, val section: LibrarySection) : 
     }
 
     fun setSearch(search: String) = _query.update { it.copy(search = search) }
+
+    fun setGenre(genre: String?) = _query.update { it.copy(genre = genre) }
+
+    fun setDecade(decade: Int?) = _query.update { it.copy(decade = decade) }
+
+    /** The genres and decades in the library, for the filters on Movies */
+    val facets: StateFlow<LibraryFacets> = databaseChanges()
+        .mapLatest { if (section == LibrarySection.MOVIES) loadFacets() else LibraryFacets() }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryFacets())
+
+    private fun loadFacets(): LibraryFacets {
+        val genres = sortedSetOf(String.CASE_INSENSITIVE_ORDER)
+        val decades = sortedSetOf<Int>()
+        context.contentResolver.query(listUri(), arrayOf(MediaContract.Movies.GENRES, MediaContract.Movies.YEAR),
+                                      null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.let(genres::addAll)
+                c.getInt(1).takeIf { it > 0 }?.let { decades += it / 10 * 10 }
+            }
+        }
+        return LibraryFacets(genres.toList(), decades.toList().reversed())
+    }
 
     fun setHideWatched(hide: Boolean) {
         _query.update { it.copy(hideWatched = hide) }
@@ -229,6 +258,18 @@ class LibraryViewModel(application: Application, val section: LibrarySection) : 
             args += "%${query.search.trim()}%"
         }
         if (query.hideWatched && section == LibrarySection.MOVIES) selection += "${MediaContract.Movies.PLAYCOUNT}=0"
+        if (section == LibrarySection.MOVIES) {
+            query.genre?.let {
+                // Genres are stored joined with ", " (SyncUtils.LIST_DELIMITER)
+                selection += "(', ' || ${MediaContract.Movies.GENRES} || ', ') LIKE ?"
+                args += "%, $it, %"
+            }
+            query.decade?.let {
+                selection += "${MediaContract.Movies.YEAR} BETWEEN ? AND ?"
+                args += it.toString()
+                args += (it + 9).toString()
+            }
+        }
         if (query.hideWatched && section == LibrarySection.TV_SHOWS)
             selection += "${MediaContract.TVShows.WATCHEDEPISODES}!=${MediaContract.TVShows.EPISODE}"
 

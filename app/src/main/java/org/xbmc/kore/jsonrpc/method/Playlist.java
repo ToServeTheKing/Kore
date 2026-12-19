@@ -126,6 +126,28 @@ public class Playlist {
     /**
      * Remove item from playlist. Does not work for picture playlists (aka slideshows).
      */
+    public static final class Swap extends ApiMethod<String> {
+        public final static String METHOD_NAME = "Playlist.Swap";
+
+        /**
+         * Swap two items in a playlist, e.g. to move an item by swapping it with its neighbours
+         */
+        public Swap(int playlistId, int position1, int position2) {
+            super();
+            addParameterToRequest("playlistid", playlistId);
+            addParameterToRequest("position1", position1);
+            addParameterToRequest("position2", position2);
+        }
+
+        @Override
+        public String getMethodName() { return METHOD_NAME; }
+
+        @Override
+        public String resultFromJson(ObjectNode jsonObject) throws ApiException {
+            return jsonObject.get(RESULT_NODE).textValue();
+        }
+    }
+
     public static final class Remove extends ApiMethod<String> {
         public final static String METHOD_NAME = "Playlist.Remove";
 

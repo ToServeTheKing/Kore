@@ -37,6 +37,7 @@
         <!-- Activities -->
         <activity
             android:name=".ui.compose.MainActivity"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
 

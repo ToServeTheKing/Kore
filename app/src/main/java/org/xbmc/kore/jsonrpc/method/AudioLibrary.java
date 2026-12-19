@@ -205,6 +205,20 @@ public class AudioLibrary {
     }
 
     /**
+     * Retrieve the most recently played albums
+     */
+    public static class GetRecentlyPlayedAlbums extends GetAlbums {
+        public GetRecentlyPlayedAlbums(ListType.Limits limits, String... properties) {
+            super(limits, properties);
+        }
+
+        @Override
+        public String getMethodName() {
+            return "AudioLibrary.GetRecentlyPlayedAlbums";
+        }
+    }
+
+    /**
      * Retrieve all genres
      */
     public static class GetGenres extends ApiMethod<List<LibraryType.DetailsGenre>> {

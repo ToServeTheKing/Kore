@@ -61,6 +61,14 @@ android {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
+        // Release speed for trying the app on a phone: optimized and not debuggable, but signed with the debug
+        // key, so it installs over a debug build and keeps its media centers
+        fast {
+            initWith release
+            signingConfig signingConfigs.debug
+            debuggable false
+            matchingFallbacks = ['release']
+        }
     }
 
     buildFeatures {

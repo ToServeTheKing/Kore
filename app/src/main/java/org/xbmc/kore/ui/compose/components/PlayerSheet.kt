@@ -15,6 +15,26 @@
  */
 package org.xbmc.kore.ui.compose.components
 
+import androidx.compose.runtime.remember
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material3.SheetValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.zIndex
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -93,17 +113,48 @@ private enum class PlayerPage { NOW_PLAYING, UP_NEXT }
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
+fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit,
+                snackbarHostState: androidx.compose.material3.SnackbarHostState? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf(PlayerPage.NOW_PLAYING) }
 
+    // Colors from the artwork: a tinted background, and its color for the controls
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
+    val art = rememberArtColor(state.artUrl)
+    val container by animateColorAsState(art?.let { lerp(scheme.surfaceContainerLow, it, if (dark) 0.22f else 0.14f) }
+                                             ?: scheme.surfaceContainerLow, tween(700), label = "sheet color")
+    val accent by animateColorAsState(art?.let { lerp(it, if (dark) Color.White else Color.Black, if (dark) 0.35f else 0.3f) }
+                                          ?: scheme.primary, tween(700), label = "accent")
+    val tinted = scheme.copy(
+        primary = accent,
+        onPrimary = if (accent.luminance() > 0.5f) Color.Black else Color.White,
+        secondaryContainer = if (art != null) lerp(scheme.secondaryContainer, accent, 0.25f) else scheme.secondaryContainer,
+        surfaceContainer = if (art != null) lerp(scheme.surfaceContainer, accent, 0.08f) else scheme.surfaceContainer,
+    )
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // How far the sheet is pulled down from where it rests, 0 to 1, to shrink the artwork as it goes
+    val restingOffset = remember { floatArrayOf(Float.MAX_VALUE) }
+    val windowHeight = LocalWindowInfo.current.containerSize.height.toFloat().coerceAtLeast(1f)
+    val pull: () -> Float = {
+        val offset = runCatching { sheetState.requireOffset() }.getOrDefault(0f)
+        if (sheetState.targetValue == SheetValue.Expanded && !sheetState.isAnimationRunning) {
+            restingOffset[0] = minOf(restingOffset[0], offset)
+        }
+        if (restingOffset[0] == Float.MAX_VALUE) 0f
+        else ((offset - restingOffset[0]) / (windowHeight * 0.5f)).coerceIn(0f, 1f)
+    }
+
+    MaterialTheme(colorScheme = tinted) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        sheetState = sheetState,
+        containerColor = container,
     ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 24.dp).widthIn(max = 480.dp).fillMaxWidth()) {
                 PlayerPage.entries.forEachIndexed { index, entry ->
                     SegmentedButton(
@@ -124,17 +175,25 @@ fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit) {
             AnimatedContent(targetState = page, transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "player page", modifier = Modifier.weight(1f)) { shown ->
                 when (shown) {
-                    PlayerPage.NOW_PLAYING -> NowPlayingPage(state, viewModel)
+                    PlayerPage.NOW_PLAYING -> NowPlayingPage(state, viewModel, pull)
                     PlayerPage.UP_NEXT -> QueuePage(state, queue, viewModel)
                 }
             }
         }
+        // The sheet covers the app's own messages: show them here too, Undo included
+        if (snackbarHostState != null) {
+            androidx.compose.material3.SnackbarHost(snackbarHostState,
+                                                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                                                        .padding(bottom = 8.dp))
+        }
+        }
+    }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun NowPlayingPage(state: PlayerState, viewModel: PlayerViewModel) {
+private fun NowPlayingPage(state: PlayerState, viewModel: PlayerViewModel, pull: () -> Float) {
     // Kodi can stop briefly between items, so the sheet stays open and says so
     if (!state.isActive) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -152,7 +211,14 @@ private fun NowPlayingPage(state: PlayerState, viewModel: PlayerViewModel) {
             // Video shows its wide fanart, music its square cover
             Artwork(
                 url = if (isVideo) state.fanartUrl ?: state.artUrl else state.artUrl,
-                modifier = Modifier.fillMaxWidth().aspectRatio(if (isVideo) 16f / 9f else 1f),
+                modifier = Modifier.fillMaxWidth().aspectRatio(if (isVideo) 16f / 9f else 1f).graphicsLayer {
+                    // Shrinks toward the mini player as the sheet is pulled down
+                    val f = pull()
+                    scaleX = 1f - 0.4f * f
+                    scaleY = 1f - 0.4f * f
+                    transformOrigin = TransformOrigin(0f, 1f)
+                    alpha = 1f - 0.4f * f
+                },
                 shape = RoundedCornerShape(28.dp),
             )
             Spacer(Modifier.height(24.dp))
@@ -191,24 +257,82 @@ private fun QueuePage(state: PlayerState, queue: List<QueueItem>, viewModel: Pla
 
     // Start with the playing item in view
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (state.queuePosition - 1).coerceAtLeast(0))
+    val view = LocalView.current
+    fun keyOf(item: QueueItem) = "${item.position}:${item.title}"
+    // While dragging, the order shown is local; dropping sends the move to the media center
+    var items by remember(queue) { mutableStateOf(queue) }
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var dragStart by remember { mutableIntStateOf(-1) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    fun endDrag() {
+        val to = items.indexOfFirst { keyOf(it) == dragKey }
+        if (dragStart >= 0 && to >= 0 && to != dragStart) viewModel.moveQueueItem(dragStart, to)
+        dragKey = null
+        dragOffset = 0f
+    }
+
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
     ) {
-        itemsIndexed(queue, key = { _, it -> "${it.position}:${it.title}" }) { index, item ->
+        itemsIndexed(items, key = { _, it -> keyOf(it) }) { index, item ->
+            val key = keyOf(item)
+            val dragging = key == dragKey
+            val lift by animateFloatAsState(if (dragging) 1f else 0f, label = "lift")
             val playing = item.position == state.queuePosition
-            QueueRow(
-                item = item,
-                playing = playing,
-                // Items already played are dimmed
-                played = state.queuePosition >= 0 && item.position < state.queuePosition,
-                shape = groupItemShape(index, queue.size),
-                onPlay = { viewModel.playQueueItem(item.position) },
-                // Kodi can't remove the playing item
-                onRemove = if (playing) null else ({ viewModel.removeQueueItem(item.position) }),
-            )
+            val handle = Modifier.pointerInput(key) {
+                detectDragGestures(
+                    onDragStart = {
+                        dragKey = key
+                        dragStart = items.indexOfFirst { keyOf(it) == key }
+                        dragOffset = 0f
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    },
+                    onDragEnd = { endDrag() },
+                    onDragCancel = { endDrag() },
+                ) { change, amount ->
+                    change.consume()
+                    dragOffset += amount.y
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    val current = visible.firstOrNull { it.key == dragKey } ?: return@detectDragGestures
+                    val center = current.offset + current.size / 2 + dragOffset
+                    val target = visible.firstOrNull {
+                        it.key != dragKey && center.toInt() in it.offset..(it.offset + it.size)
+                    } ?: return@detectDragGestures
+                    val from = items.indexOfFirst { keyOf(it) == dragKey }
+                    val to = items.indexOfFirst { keyOf(it) == target.key }
+                    if (from < 0 || to < 0) return@detectDragGestures
+                    items = items.toMutableList().apply { add(to, removeAt(from)) }
+                    dragOffset += current.offset - target.offset
+                    view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+                                               else HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+            Box(Modifier
+                    .zIndex(if (dragging) 1f else 0f)
+                    .then(if (dragging) Modifier else Modifier.animateItem())
+                    .graphicsLayer {
+                        translationY = if (dragging) dragOffset else 0f
+                        scaleX = 1f + 0.03f * lift
+                        scaleY = 1f + 0.03f * lift
+                        shadowElevation = 12.dp.toPx() * lift
+                        shape = groupItemShape(index, items.size)
+                        clip = lift > 0f
+                    }) {
+                QueueRow(
+                    item = item,
+                    playing = playing,
+                    // Items already played are dimmed
+                    played = state.queuePosition >= 0 && item.position < state.queuePosition,
+                    shape = groupItemShape(index, items.size),
+                    onPlay = { viewModel.playQueueItem(item.position) },
+                    // Kodi can't remove the playing item
+                    onRemove = if (playing) null else ({ viewModel.removeQueueItem(item.position) }),
+                    dragHandle = handle,
+                )
+            }
         }
     }
 }
@@ -216,11 +340,16 @@ private fun QueuePage(state: PlayerState, queue: List<QueueItem>, viewModel: Pla
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueueRow(item: QueueItem, playing: Boolean, played: Boolean, shape: RoundedCornerShape,
-                     onPlay: () -> Unit, onRemove: (() -> Unit)?) {
+                     onPlay: () -> Unit, onRemove: (() -> Unit)?, dragHandle: Modifier = Modifier) {
     val removeLabel = stringResource(R.string.remove)
     val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState.currentValue) {
-        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) onRemove?.invoke()
+        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            onRemove?.invoke()
+            // The list keeps this row's state under its key: if Undo brings the item back, it must not come back
+            // swiped away, which would remove it again
+            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
     }
     val alpha by animateFloatAsState(if (played) 0.6f else 1f, label = "played")
 
@@ -249,10 +378,16 @@ private fun QueueRow(item: QueueItem, playing: Boolean, played: Boolean, shape: 
                 }
             } else null,
             leadingContent = { Artwork(item.artUrl, Modifier.size(56.dp), RoundedCornerShape(12.dp)) },
-            trailingContent = if (playing) {
-                { Icon(Icons.Rounded.GraphicEq, stringResource(R.string.now_playing),
-                       tint = MaterialTheme.colorScheme.primary) }
-            } else null,
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (playing) Icon(Icons.Rounded.GraphicEq, stringResource(R.string.now_playing),
+                                      tint = MaterialTheme.colorScheme.primary)
+                    Box(dragHandle.size(40.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.DragHandle, stringResource(R.string.reorder),
+                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
             colors = ListItemDefaults.colors(
                 containerColor = if (playing) MaterialTheme.colorScheme.secondaryContainer
                                  else MaterialTheme.colorScheme.surfaceContainer,

@@ -113,6 +113,24 @@ public class VideoLibrary {
             addParameterToRequest("limits", limits);
         }
 
+        /**
+         * Retrieve the movies matching a filter, e.g. {@link #inProgressFilter()}
+         */
+        public GetMovies(JsonNode filter, String... properties) {
+            super();
+            addParameterToRequest("properties", properties);
+            addParameterToRequest("filter", filter);
+        }
+
+        /** Filter for movies started but not finished */
+        public static JsonNode inProgressFilter() {
+            final ObjectNode filter = objectMapper.createObjectNode();
+            filter.put("field", "inprogress");
+            filter.put("operator", "true");
+            filter.put("value", "");
+            return filter;
+        }
+
         @Override
         public String getMethodName() {
             return METHOD_NAME;
@@ -379,6 +397,15 @@ public class VideoLibrary {
          * @param properties Properties to retrieve. See {@link VideoType.FieldsEpisode} for a
          *                   list of accepted values
          */
+        /**
+         * Retrieve the episodes, of every show, matching a filter, e.g. {@link GetMovies#inProgressFilter()}
+         */
+        public GetEpisodes(JsonNode filter, String... properties) {
+            super();
+            addParameterToRequest("filter", filter);
+            addParameterToRequest("properties", properties);
+        }
+
         public GetEpisodes(int tvshowid, String... properties) {
             super();
             addParameterToRequest("tvshowid", tvshowid);
@@ -422,6 +449,29 @@ public class VideoLibrary {
             }
 
             return result;
+        }
+    }
+
+    /**
+     * Retrieve details about a specific episode
+     */
+    public static class GetEpisodeDetails extends ApiMethod<VideoType.DetailsEpisode> {
+        public final static String METHOD_NAME = "VideoLibrary.GetEpisodeDetails";
+
+        public GetEpisodeDetails(int episodeId, String... properties) {
+            super();
+            addParameterToRequest("episodeid", episodeId);
+            addParameterToRequest("properties", properties);
+        }
+
+        @Override
+        public String getMethodName() {
+            return METHOD_NAME;
+        }
+
+        @Override
+        public VideoType.DetailsEpisode resultFromJson(ObjectNode jsonObject) throws ApiException {
+            return new VideoType.DetailsEpisode(jsonObject.get(RESULT_NODE).get("episodedetails"));
         }
     }
 

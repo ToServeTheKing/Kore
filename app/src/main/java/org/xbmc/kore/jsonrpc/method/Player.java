@@ -523,6 +523,19 @@ public class Player {
         }
 
         /**
+         * Plays an item from the database, resuming it from where it was stopped or from the start
+         * @param playlistItem Item to play
+         * @param resume Whether to resume it
+         */
+        public Open(PlaylistType.Item playlistItem, boolean resume) {
+            super();
+            addParameterToRequest("item", playlistItem.toJsonNode());
+            final ObjectNode options = objectMapper.createObjectNode();
+            options.put("resume", resume);
+            addParameterToRequest("options", options);
+        }
+
+        /**
          * Starts playing a playlist or channel
          * @param itemType TYPE_PLAYLIST or TYPE_CHANNEL
          * @param itemId Corresponding ID to open

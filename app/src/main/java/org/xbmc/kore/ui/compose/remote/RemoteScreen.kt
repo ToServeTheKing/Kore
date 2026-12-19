@@ -15,6 +15,43 @@
  */
 package org.xbmc.kore.ui.compose.remote
 
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.stateDescription
+import org.xbmc.kore.data.ConnectionState
+import org.xbmc.kore.ui.compose.library.ContinueWatching
+import org.xbmc.kore.ui.compose.library.rememberInProgress
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.annotation.StringRes
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -140,8 +177,15 @@ import org.xbmc.kore.ui.compose.components.SendTextDialog
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMovie: (Int) -> Unit = {},
+                 onOpenEpisode: (Int, Int) -> Unit = { _, _ -> }) {
+    // Only what the remote shows: the playing time ticks every second, and only the card needs it
+    val state by remember(viewModel) {
+        viewModel.state.map { RemoteShell(it.hostName, it.connection, it.isActive, it.fanartUrl, it.volume, it.muted) }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(viewModel.state.value.let {
+        RemoteShell(it.hostName, it.connection, it.isActive, it.fanartUrl, it.volume, it.muted)
+    })
     var showHosts by remember { mutableStateOf(false) }
     var showOpenOnTv by remember { mutableStateOf(false) }
     var textInput by remember { mutableStateOf<InputRequest?>(null) }
@@ -153,7 +197,8 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
         viewModel.inputRequests.collect { textInput = it }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // Opaque, so the tab it replaces never shows through while switching
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         // The playing item's fanart, faintly behind everything
         if (state.isActive && state.fanartUrl != null) {
             AsyncImage(
@@ -173,9 +218,20 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
             topBar = {
                 TopAppBar(
                     title = {
-                        HostChip(state.hostName, state.connection, onClick = { showHosts = true })
+                        HostChip(state.hostName, state.connection, onClick = { showHosts = true },
+                                 onLongClick = { viewModel.switchToNextHost() })
                     },
                     actions = {
+                        // Buttons or swipe pad
+                        IconButton(onClick = {
+                            swipe = !swipe
+                            prefs.edit().putBoolean(KEY_PREF_SWIPE_PAD, swipe).apply()
+                        }) {
+                            AnimatedContent(swipe, label = "pad mode") { isSwipe ->
+                                Icon(if (isSwipe) Icons.Rounded.Gamepad else Icons.Rounded.Swipe,
+                                     stringResource(if (isSwipe) R.string.remote_buttons_mode else R.string.remote_swipe_mode))
+                            }
+                        }
                         IconButton(onClick = { showOpenOnTv = true }) {
                             Icon(Icons.Rounded.Apps, contentDescription = stringResource(R.string.open_on_tv))
                         }
@@ -188,48 +244,80 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
                 )
             },
         ) { padding ->
-            // Everything fits on one screen: the D-pad takes the space left by the card and the keys
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                NowPlayingCard(state, viewModel, onOpen = onOpenPlayer,
-                               modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth())
-                PadModeSwitch(swipe, onSwipe = {
-                    swipe = it
-                    prefs.edit().putBoolean(KEY_PREF_SWIPE_PAD, it).apply()
-                }, modifier = Modifier.padding(top = 12.dp))
-                if (swipe) {
-                    val haptics = rememberRemoteHaptics()
-                    Touchpad(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 12.dp)) { action ->
-                        val handled = when (action) {
-                            RemoteAction.LEFT -> { viewModel.press(RemoteKey.LEFT); true }
-                            RemoteAction.RIGHT -> { viewModel.press(RemoteKey.RIGHT); true }
-                            RemoteAction.UP -> { viewModel.press(RemoteKey.UP); true }
-                            RemoteAction.DOWN -> { viewModel.press(RemoteKey.DOWN); true }
-                            RemoteAction.SELECT -> { viewModel.press(RemoteKey.SELECT); true }
-                            RemoteAction.CONTEXT -> { viewModel.press(RemoteKey.CONTEXT_MENU); true }
-                            RemoteAction.SEEK_BACK -> viewModel.seekStep(false)
-                            RemoteAction.SEEK_FORWARD -> viewModel.seekStep(true)
+            val pad: @Composable (Modifier) -> Unit = { modifier ->
+              Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+                AnimatedContent(swipe, Modifier.weight(1f).fillMaxWidth(), label = "pad", transitionSpec = {
+                    (fadeIn() + scaleIn(initialScale = 0.92f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.92f))
+                }) { isSwipe ->
+                    if (isSwipe) {
+                        val haptics = rememberRemoteHaptics()
+                        Touchpad(Modifier.fillMaxSize().padding(vertical = 12.dp)) { action ->
+                            val handled = when (action) {
+                                RemoteAction.LEFT -> { viewModel.press(RemoteKey.LEFT); true }
+                                RemoteAction.RIGHT -> { viewModel.press(RemoteKey.RIGHT); true }
+                                RemoteAction.UP -> { viewModel.press(RemoteKey.UP); true }
+                                RemoteAction.DOWN -> { viewModel.press(RemoteKey.DOWN); true }
+                                RemoteAction.SELECT -> { viewModel.press(RemoteKey.SELECT); true }
+                                RemoteAction.CONTEXT -> { viewModel.press(RemoteKey.CONTEXT_MENU); true }
+                                RemoteAction.SEEK_BACK -> viewModel.seekStep(false)
+                                RemoteAction.SEEK_FORWARD -> viewModel.seekStep(true)
+                            }
+                            if (handled) haptics(action != RemoteAction.SELECT && action != RemoteAction.CONTEXT)
+                            handled
                         }
-                        if (handled) haptics(action != RemoteAction.SELECT && action != RemoteAction.CONTEXT)
-                    }
-                } else {
-                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
-                                       contentAlignment = Alignment.Center) {
-                        DPad(size = minOf(maxWidth, maxHeight, 340.dp), onKey = viewModel::press)
+                    } else {
+                        BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 12.dp),
+                                           contentAlignment = Alignment.Center) {
+                            DPad(size = minOf(maxWidth, maxHeight, 340.dp), onKey = viewModel::press)
+                        }
                     }
                 }
-                Box(Modifier.widthIn(max = 560.dp)) { KeyRow(onKey = viewModel::press) }
+                VolumeBar(state.volume, state.muted, viewModel::setVolume, viewModel::toggleMute,
+                          Modifier.fillMaxWidth().padding(bottom = 12.dp))
+              }
+            }
+            val card: @Composable () -> Unit = {
+                RemoteCard(viewModel, onOpen = onOpenPlayer, onSwitchHost = { showHosts = true })
+            }
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                if (maxWidth > maxHeight && maxWidth >= 600.dp) {
+                    // Landscape and tablets: what's playing and the keys beside the pad
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween,
+                               horizontalAlignment = Alignment.CenterHorizontally) {
+                            card()
+                            Box(Modifier.widthIn(max = 560.dp)) { KeyRow(onKey = viewModel::press) }
+                        }
+                        pad(Modifier.weight(1f).fillMaxHeight())
+                    }
+                } else {
+                    // Everything fits on one screen: the pad takes the space left by the card and the keys
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        card()
+                        // Nothing playing: something to start, right from the remote
+                        if (!state.isActive && state.connection == ConnectionState.CONNECTED) {
+                            val inProgress = rememberInProgress(viewModel)
+                            Column(Modifier.layout { measurable, constraints ->
+                                // Reach the screen's edges
+                                val extra = 32.dp.roundToPx()
+                                val placeable = measurable.measure(constraints.copy(
+                                    minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra))
+                                layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
+                            }) {
+                                ContinueWatching(inProgress, viewModel, onOpenMovie, onOpenEpisode, compact = true)
+                            }
+                        }
+                        pad(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth())
+                        Box(Modifier.widthIn(max = 560.dp)) { KeyRow(onKey = viewModel::press) }
+                    }
+                }
             }
         }
     }
 
     if (showHosts) {
-        HostSwitcherSheet(onDismiss = { showHosts = false }, onSwitched = { viewModel.startObserving() })
+        HostSwitcherSheet(onDismiss = { showHosts = false }, onSwitched = { viewModel.startObserving() },
+                          status = viewModel::hostStatus)
     }
     if (showOpenOnTv) {
         OpenOnTvSheet(onDismiss = { showOpenOnTv = false }, onOpen = {
@@ -241,10 +329,22 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit) {
         SendTextDialog(
             title = request.title.ifEmpty { stringResource(R.string.send_text) },
             initialValue = request.value,
-            onSend = { text, done -> viewModel.sendText(text, done); if (done) textInput = null },
+            send = viewModel::sendTextConfirmed,
             onDismiss = { textInput = null },
         )
     }
+}
+
+/** What the remote's layout depends on, without the playing time */
+private data class RemoteShell(val hostName: String, val connection: ConnectionState, val isActive: Boolean,
+                               val fanartUrl: String?, val volume: Int, val muted: Boolean)
+
+/** The now playing card, the one part of the remote that follows the playing time */
+@Composable
+private fun RemoteCard(viewModel: PlayerViewModel, onOpen: () -> Unit, onSwitchHost: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    NowPlayingCard(state, viewModel, onOpen = onOpen, onSwitchHost = onSwitchHost,
+                   modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth())
 }
 
 @Composable
@@ -272,7 +372,8 @@ private fun PowerMenu(viewModel: PlayerViewModel) {
 
 /** Calls [onKey] on tap, and repeatedly while held, with a light haptic tick if enabled in Settings */
 @Composable
-private fun Modifier.remoteKey(key: RemoteKey, label: String, onKey: (RemoteKey) -> Unit): Modifier {
+private fun Modifier.remoteKey(key: RemoteKey, label: String, onKey: (RemoteKey) -> Unit,
+                               onPressed: (Boolean) -> Unit = {}): Modifier {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val vibrate = remember {
@@ -280,6 +381,7 @@ private fun Modifier.remoteKey(key: RemoteKey, label: String, onKey: (RemoteKey)
             .getBoolean(Settings.KEY_PREF_VIBRATE_REMOTE_BUTTONS, Settings.DEFAULT_PREF_VIBRATE_REMOTE_BUTTONS)
     }
     val currentOnKey by rememberUpdatedState(onKey)
+    val currentOnPressed by rememberUpdatedState(onPressed)
     val scope = rememberCoroutineScope()
     return this
         .semantics {
@@ -290,46 +392,87 @@ private fun Modifier.remoteKey(key: RemoteKey, label: String, onKey: (RemoteKey)
         .pointerInput(key) {
             detectTapGestures(onPress = {
                 if (vibrate) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                currentOnPressed(true)
                 currentOnKey(key)
                 var repeat: Job? = null
                 // Arrow keys repeat while held, to scroll through long lists
                 if (key in listOf(RemoteKey.UP, RemoteKey.DOWN, RemoteKey.LEFT, RemoteKey.RIGHT)) {
+                    // Faster the longer it's held, with a tick for each step
                     repeat = scope.launch {
                         delay(400)
+                        var interval = 140L
                         while (true) {
                             currentOnKey(key)
-                            delay(110)
+                            if (vibrate) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                            delay(interval)
+                            interval = maxOf(40L, (interval * 0.88f).toLong())
                         }
                     }
                 }
                 tryAwaitRelease()
                 repeat?.cancel()
+                currentOnPressed(false)
             })
         }
 }
 
-/** A large circular D-pad with the select button in the middle */
+/**
+ * A large circular D-pad with the select button in the middle. The pressed direction lights up, and the select
+ * button squishes into a rounder square while held
+ */
 @Composable
 private fun DPad(size: Dp, onKey: (RemoteKey) -> Unit) {
+    var pressed by remember { mutableStateOf<RemoteKey?>(null) }
+    val primary = MaterialTheme.colorScheme.primary
+    // The lit wedge fades out after release, so remember the last direction
+    var lit by remember { mutableStateOf(RemoteKey.UP) }
+    val glow by animateFloatAsState(if (pressed != null && pressed != RemoteKey.SELECT) 1f else 0f,
+                                    animationSpec = if (pressed != null) tween(60) else tween(300), label = "glow")
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.size(size),
     ) {
-        Box(Modifier.fillMaxSize()) {
-            DPadArrow(Icons.Rounded.KeyboardArrowUp, RemoteKey.UP, R.string.up, Alignment.TopCenter, onKey)
-            DPadArrow(Icons.Rounded.KeyboardArrowDown, RemoteKey.DOWN, R.string.down, Alignment.BottomCenter, onKey)
-            DPadArrow(Icons.Rounded.KeyboardArrowLeft, RemoteKey.LEFT, R.string.left, Alignment.CenterStart, onKey)
-            DPadArrow(Icons.Rounded.KeyboardArrowRight, RemoteKey.RIGHT, R.string.right, Alignment.CenterEnd, onKey)
+        Box(Modifier.fillMaxSize().drawBehind {
+            val start = when (lit) {
+                RemoteKey.RIGHT -> -45f
+                RemoteKey.DOWN -> 45f
+                RemoteKey.LEFT -> 135f
+                else -> 225f
+            }
+            drawArc(Brush.radialGradient(listOf(primary.copy(alpha = 0f), primary.copy(alpha = 0.28f * glow)),
+                                         center = center, radius = this.size.minDimension / 2),
+                    startAngle = start, sweepAngle = 90f, useCenter = true)
+        }) {
+            val onPressed = { key: RemoteKey -> { down: Boolean ->
+                if (down) { pressed = key; if (key != RemoteKey.SELECT) lit = key } else if (pressed == key) pressed = null
+            } }
+            DPadArrow(Icons.Rounded.KeyboardArrowUp, RemoteKey.UP, R.string.up, Alignment.TopCenter, onKey,
+                      pressed == RemoteKey.UP, onPressed(RemoteKey.UP))
+            DPadArrow(Icons.Rounded.KeyboardArrowDown, RemoteKey.DOWN, R.string.down, Alignment.BottomCenter, onKey,
+                      pressed == RemoteKey.DOWN, onPressed(RemoteKey.DOWN))
+            DPadArrow(Icons.Rounded.KeyboardArrowLeft, RemoteKey.LEFT, R.string.left, Alignment.CenterStart, onKey,
+                      pressed == RemoteKey.LEFT, onPressed(RemoteKey.LEFT))
+            DPadArrow(Icons.Rounded.KeyboardArrowRight, RemoteKey.RIGHT, R.string.right, Alignment.CenterEnd, onKey,
+                      pressed == RemoteKey.RIGHT, onPressed(RemoteKey.RIGHT))
             val label = stringResource(R.string.select)
+            val selectPressed = pressed == RemoteKey.SELECT
+            val scale by animateFloatAsState(if (selectPressed) 0.9f else 1f,
+                                             spring(dampingRatio = 0.5f, stiffness = 800f), label = "select scale")
+            val corner by animateIntAsState(if (selectPressed) 32 else 50, spring(dampingRatio = 0.6f), label = "select shape")
+            val selectColor by animateColorAsState(
+                if (selectPressed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                label = "select color")
             Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = RoundedCornerShape(percent = corner),
+                color = selectColor,
+                contentColor = if (selectPressed) MaterialTheme.colorScheme.onPrimary
+                               else MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxSize(0.4f)
-                    .remoteKey(RemoteKey.SELECT, label, onKey),
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .remoteKey(RemoteKey.SELECT, label, onKey, onPressed(RemoteKey.SELECT)),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text("OK", style = MaterialTheme.typography.titleLarge)
@@ -341,18 +484,84 @@ private fun DPad(size: Dp, onKey: (RemoteKey) -> Unit) {
 
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.DPadArrow(
-    icon: ImageVector, key: RemoteKey, @StringRes label: Int, alignment: Alignment, onKey: (RemoteKey) -> Unit
+    icon: ImageVector, key: RemoteKey, @StringRes label: Int, alignment: Alignment, onKey: (RemoteKey) -> Unit,
+    pressed: Boolean, onPressed: (Boolean) -> Unit,
 ) {
     val description = stringResource(label)
+    val tint by animateColorAsState(if (pressed) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant, label = "arrow tint")
+    val nudge by animateDpAsState(if (pressed) 6.dp else 0.dp, spring(dampingRatio = 0.5f), label = "arrow nudge")
     Box(
         modifier = Modifier
             .align(alignment)
             .fillMaxSize(0.3f)
-            .remoteKey(key, description, onKey),
+            .remoteKey(key, description, onKey, onPressed),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(48.dp),
-             tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(icon, contentDescription = null, tint = tint,
+             modifier = Modifier.size(48.dp).offset(
+                 x = when (key) { RemoteKey.LEFT -> -nudge; RemoteKey.RIGHT -> nudge; else -> 0.dp },
+                 y = when (key) { RemoteKey.UP -> -nudge; RemoteKey.DOWN -> nudge; else -> 0.dp }))
+    }
+}
+
+/**
+ * The media center's volume, as a bar under the pad: drag along it, or tap − and +. The fill shows the level
+ * live, with a tick every 5%. Tapping the level mutes
+ */
+@Composable
+private fun VolumeBar(volume: Int, muted: Boolean, onVolume: (Int) -> Unit, onMute: () -> Unit, modifier: Modifier) {
+    val view = LocalView.current
+    var dragging by remember { mutableStateOf(false) }
+    var dragVolume by remember { mutableFloatStateOf(0f) }
+    var lastSent by remember { mutableStateOf(-1) }
+    val shown = if (dragging) dragVolume else volume.toFloat()
+    val fill by animateFloatAsState(shown / 100f, if (dragging) snap() else spring(), label = "volume fill")
+    val currentVolume by rememberUpdatedState(volume)
+    val label = stringResource(R.string.volume)
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = modifier.height(56.dp)) {
+        Box(Modifier.fillMaxSize()
+                .semantics { contentDescription = label; stateDescription = "$volume%" }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragging = true; dragVolume = currentVolume.toFloat(); lastSent = currentVolume },
+                        onDragEnd = { dragging = false; onVolume(dragVolume.toInt()) },
+                        onDragCancel = { dragging = false },
+                    ) { change, dx ->
+                        change.consume()
+                        dragVolume = (dragVolume + dx / size.width * 100f).coerceIn(0f, 100f)
+                        val step = dragVolume.toInt() / 5 * 5
+                        if (step != lastSent) {
+                            lastSent = step
+                            view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+                                                       else HapticFeedbackConstants.CLOCK_TICK)
+                            onVolume(step)
+                        }
+                    }
+                }) {
+            Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().fillMaxWidth(fill)
+                    .background(if (muted) MaterialTheme.colorScheme.surfaceContainerHighest
+                                else MaterialTheme.colorScheme.primaryContainer))
+            Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                IconButton(onClick = { onVolume((volume - 5).coerceAtLeast(0)) }) {
+                    Icon(Icons.Rounded.Remove, stringResource(R.string.volume_minus))
+                }
+                Row(Modifier.clip(CircleShape).clickable(onClick = onMute).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                         stringResource(R.string.volume_mute), Modifier.size(20.dp))
+                    if (!muted) {
+                        Spacer(Modifier.width(8.dp))
+                        Text("${shown.toInt()}", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                IconButton(onClick = { onVolume((volume + 5).coerceAtMost(100)) }) {
+                    Icon(Icons.Rounded.Add, stringResource(R.string.volume_plus))
+                }
+            }
+        }
     }
 }
 
@@ -398,27 +607,6 @@ private fun KeyRow(onKey: (RemoteKey) -> Unit) {
 }
 
 private const val KEY_PREF_SWIPE_PAD = "compose_remote_swipe_pad"
-
-/** Chooses between the D-pad and the swipe touchpad */
-@Composable
-private fun PadModeSwitch(swipe: Boolean, onSwipe: (Boolean) -> Unit, modifier: Modifier) {
-    SingleChoiceSegmentedButtonRow(modifier) {
-        listOf(false to R.string.remote_buttons_mode, true to R.string.remote_swipe_mode).forEachIndexed { index, (mode, label) ->
-            SegmentedButton(
-                selected = swipe == mode,
-                onClick = { onSwipe(mode) },
-                shape = SegmentedButtonDefaults.itemShape(index, 2),
-                icon = {
-                    SegmentedButtonDefaults.Icon(swipe == mode) {
-                        Icon(if (mode) Icons.Rounded.Swipe else Icons.Rounded.Gamepad, null,
-                             Modifier.size(SegmentedButtonDefaults.IconSize))
-                    }
-                },
-                label = { Text(stringResource(label)) },
-            )
-        }
-    }
-}
 
 /** A light haptic tick (or a click) for remote keys, if enabled in Settings */
 @Composable

@@ -15,10 +15,21 @@
  */
 package org.xbmc.kore.data
 
+import kotlinx.coroutines.withTimeoutOrNull
+import android.content.Context
+import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.xbmc.kore.host.HostConnection
+import org.xbmc.kore.jsonrpc.method.AudioLibrary
+import org.xbmc.kore.jsonrpc.type.AudioType
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +52,11 @@ import org.xbmc.kore.jsonrpc.method.GUI
 import org.xbmc.kore.jsonrpc.method.Input
 import org.xbmc.kore.jsonrpc.method.Player
 import org.xbmc.kore.jsonrpc.method.Playlist
+import org.xbmc.kore.jsonrpc.method.VideoLibrary
+import org.xbmc.kore.jsonrpc.type.PlaylistType
+import org.xbmc.kore.jsonrpc.type.VideoType
+import org.xbmc.kore.utils.UIUtils
+import org.xbmc.kore.R
 import org.xbmc.kore.jsonrpc.method.System as KodiSystem
 import org.xbmc.kore.jsonrpc.notification.Player.NotificationsData
 import org.xbmc.kore.jsonrpc.type.GlobalType
@@ -54,7 +70,15 @@ data class MediaStream(val index: Int, val name: String)
 
 /** An item of the queue (Kodi's current playlist), [position] being its index in it */
 data class QueueItem(val position: Int, val title: String, val subtitle: String, val artUrl: String?,
-                     val durationSeconds: Int)
+                     val durationSeconds: Int, val item: PlaylistType.Item? = null)
+
+/** A message for the snackbar, with an optional action such as Undo */
+data class UiMessage(val text: String, val actionLabel: String? = null, val action: (() -> Unit)? = null)
+
+/** Something started from the app's library that's in progress on the media center */
+data class InProgressItem(val title: String, val subtitle: String, val artUrl: String?, val progress: Float,
+                          val item: PlaylistType.Item, val movieId: Int = -1, val tvshowId: Int = -1,
+                          val episodeId: Int = -1, val lastPlayed: String = "")
 
 /** Everything the UI shows about the current host and what's playing on it */
 data class PlayerState(
@@ -87,6 +111,63 @@ data class PlayerState(
 ) {
     val isActive get() = playback != PlaybackState.STOPPED
 }
+
+/** A sleep timer: playback stops at [endsAt] (elapsed realtime), or when the playing item ends */
+data class SleepTimer(val endsAt: Long = 0, val totalMillis: Long = 0, val endOfItem: Boolean = false)
+
+/**
+ * The sleep timer, kept outside the screen so it carries on when the app is in the background (as long as its
+ * process lives: the media session keeps it alive while something plays)
+ */
+object SleepTimers {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var job: Job? = null
+    private val _timer = MutableStateFlow<SleepTimer?>(null)
+    val timer: StateFlow<SleepTimer?> = _timer.asStateFlow()
+    /** Title of the item playing when "end of item" was chosen */
+    internal var itemTitle: String? = null
+
+    fun start(context: Context, minutes: Int) {
+        cancel()
+        val millis = minutes * 60_000L
+        _timer.value = SleepTimer(SystemClock.elapsedRealtime() + millis, millis)
+        job = scope.launch {
+            delay(millis)
+            stopPlayback(context.applicationContext)
+        }
+    }
+
+    fun endOfItem(title: String) {
+        cancel()
+        itemTitle = title
+        _timer.value = SleepTimer(endOfItem = true)
+    }
+
+    fun cancel() {
+        job?.cancel()
+        job = null
+        itemTitle = null
+        _timer.value = null
+    }
+
+    internal fun stopPlayback(context: Context) {
+        cancel()
+        val connection = HostManager.getInstance(context).connection ?: return
+        scope.launch {
+            try {
+                Player.GetActivePlayers().await(connection).forEach { Player.Stop(it.playerid).await(connection) }
+            } catch (e: KodiException) {
+                // Nothing playing any more
+            }
+        }
+    }
+}
+
+/** A media center's state, for the host switcher */
+data class HostStatus(val reachable: Boolean, val playing: String? = null)
+
+/** An album, for the rows on top of Music */
+data class AlbumSummary(val id: Int, val title: String, val artist: String, val thumbnailUrl: String?)
 
 /** Kodi asked for text input (e.g. a search field is focused on the TV) */
 data class InputRequest(val title: String, val value: String)
@@ -137,9 +218,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     private val _inputRequests = MutableSharedFlow<InputRequest>(extraBufferCapacity = 1)
     val inputRequests: SharedFlow<InputRequest> = _inputRequests
 
-    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    /** Errors from commands sent to Kodi, to show to the user */
-    val errors: SharedFlow<String> = _errors
+    private val _messages = MutableSharedFlow<UiMessage>(extraBufferCapacity = 4)
+    /** Confirmations and errors to show to the user, some with an Undo */
+    val messages: SharedFlow<UiMessage> = _messages
 
     private val connection get() = hostManager.connection
 
@@ -180,8 +261,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     // Commands
 
-    private fun <T> run(method: ApiMethod<T>) =
-        method.send(connection) { e -> _errors.tryEmit(e.message ?: "Error ${e.code}") }
+    private fun <T> run(method: ApiMethod<T>, onError: () -> Unit = {}) =
+        method.send(connection) { e ->
+            onError()
+            _messages.tryEmit(UiMessage(e.message ?: "Error ${e.code}"))
+        }
 
     private val eventServerButtons = mapOf(
         RemoteKey.UP to ButtonCodes.REMOTE_UP, RemoteKey.DOWN to ButtonCodes.REMOTE_DOWN,
@@ -230,17 +314,36 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     fun sendText(text: String, done: Boolean) = run(Input.SendText(text, done))
 
-    private inline fun withPlayer(block: (Int) -> ApiMethod<*>) {
+    /** Sends text, returning whether the media center took it */
+    suspend fun sendTextConfirmed(text: String, done: Boolean): Boolean = try {
+        Input.SendText(text, done).await(connection)
+        true
+    } catch (e: KodiException) {
+        message(e.message ?: "")
+        false
+    }
+
+    private inline fun withPlayer(noinline onError: () -> Unit = {}, block: (Int) -> ApiMethod<*>) {
         val id = _state.value.playerId
-        if (id >= 0) run(block(id))
+        if (id >= 0) run(block(id), onError)
+    }
+
+    /** Shows the change right away, Kodi's notification confirms it, and an error puts it back */
+    private fun optimistic(change: (PlayerState) -> PlayerState, send: (Int) -> ApiMethod<*>) {
+        val before = _state.value
+        if (before.playerId < 0) return
+        _state.update(change)
+        withPlayer(onError = {
+            _state.update { it.copy(playback = before.playback, shuffled = before.shuffled, repeat = before.repeat) }
+            if (_state.value.playback == PlaybackState.PLAYING) startTicker() else ticker?.cancel()
+        }, block = send)
     }
 
     fun playPause() {
-        withPlayer { Player.PlayPause(it) }
-        // Answer immediately; Kodi's notification confirms it
-        _state.update {
+        optimistic({
             it.copy(playback = if (it.playback == PlaybackState.PLAYING) PlaybackState.PAUSED else PlaybackState.PLAYING)
-        }
+        }) { Player.PlayPause(it) }
+        if (_state.value.playback == PlaybackState.PLAYING) startTicker() else ticker?.cancel()
     }
 
     fun stop() = withPlayer { Player.Stop(it) }
@@ -248,8 +351,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun previous() = withPlayer { Player.GoTo(it, Player.GoTo.PREVIOUS) }
     fun fastForward() = withPlayer { Player.SetSpeed(it, GlobalType.IncrementDecrement.INCREMENT) }
     fun rewind() = withPlayer { Player.SetSpeed(it, GlobalType.IncrementDecrement.DECREMENT) }
-    fun toggleShuffle() = withPlayer { Player.SetShuffle(it) }
-    fun cycleRepeat() = withPlayer { Player.SetRepeat(it, PlayerType.Repeat.CYCLE) }
+    fun toggleShuffle() = optimistic({ it.copy(shuffled = !it.shuffled) }) { Player.SetShuffle(it) }
+    fun cycleRepeat() = optimistic({
+        it.copy(repeat = when (it.repeat) {
+            PlayerType.Repeat.OFF -> PlayerType.Repeat.ALL
+            PlayerType.Repeat.ALL -> PlayerType.Repeat.ONE
+            else -> PlayerType.Repeat.OFF
+        })
+    }) { Player.SetRepeat(it, PlayerType.Repeat.CYCLE) }
 
     /** Seeks a small step, if what's playing can seek. Returns whether it did */
     fun seekStep(forward: Boolean): Boolean {
@@ -269,7 +378,156 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         _state.update { it.copy(volume = volume) }
     }
 
-    fun toggleMute() = run(KodiApplication.SetMute())
+    fun toggleMute() {
+        val before = _state.value.muted
+        _state.update { it.copy(muted = !before) }
+        run(KodiApplication.SetMute()) { _state.update { it.copy(muted = before) } }
+    }
+
+    private val _playStarted = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Emits when playback was started from the app, e.g. to switch to the remote */
+    val playStarted: SharedFlow<Unit> = _playStarted
+
+    private fun string(resId: Int, vararg args: Any) = getApplication<Application>().getString(resId, *args)
+    private fun message(text: String, undo: (() -> Unit)? = null) {
+        _messages.tryEmit(UiMessage(text, if (undo != null) string(R.string.undo) else null, undo))
+    }
+    private fun message(resId: Int, vararg args: Any) = message(string(resId, *args))
+
+    /** Plays a library item on the media center, and says so */
+    fun play(item: PlaylistType.Item, resume: Boolean = false) = viewModelScope.launch {
+        if (open(item, resume)) announcePlayStarted()
+    }
+
+    /** Plays a library item, returning whether the media center started it. Errors are shown */
+    suspend fun open(item: PlaylistType.Item, resume: Boolean = false): Boolean = try {
+        (if (resume) Player.Open(item, true) else Player.Open(item)).await(connection)
+        true
+    } catch (e: KodiException) {
+        message(R.string.error_play_media_file, e.message ?: "")
+        false
+    }
+
+    /** Tells the app playback started, e.g. to switch to the remote */
+    fun announcePlayStarted() {
+        _playStarted.tryEmit(Unit)
+    }
+
+    /** Adds a library item to the end of the queue of its kind ([PlaylistType.GetPlaylistsReturnType.VIDEO] or AUDIO) */
+    fun queue(item: PlaylistType.Item, type: String) = viewModelScope.launch {
+        try {
+            val playlistId = Playlist.GetPlaylists().await(connection).firstOrNull { it.type == type }?.playlistid
+            if (playlistId == null) {
+                message(R.string.no_suitable_playlist)
+                return@launch
+            }
+            Playlist.Add(playlistId, item).await(connection)
+            // It went to the end, so Undo removes the last item
+            val position = Playlist.GetItems(playlistId).await(connection).size - 1
+            message(string(R.string.item_added_to_playlist)) {
+                if (position >= 0) run(Playlist.Remove(playlistId, position))
+            }
+        } catch (e: KodiException) {
+            message(R.string.error_queue_media_file, e.message ?: "")
+        }
+    }
+
+    fun setMovieWatched(movieId: Int, watched: Boolean, undoable: Boolean = true): Job = viewModelScope.launch {
+        try {
+            VideoLibrary.SetMovieDetails(movieId, if (watched) 1 else 0, null).await(connection)
+            getApplication<Application>().syncSingle(movieId = movieId)
+            if (undoable) message(string(if (watched) R.string.marked_watched else R.string.marked_unwatched)) {
+                setMovieWatched(movieId, !watched, undoable = false)
+            }
+        } catch (e: KodiException) {
+            message(e.message ?: "")
+        }
+    }
+
+    fun setEpisodeWatched(tvshowId: Int, episodeId: Int, watched: Boolean, undoable: Boolean = true): Job =
+        viewModelScope.launch {
+            try {
+                VideoLibrary.SetEpisodeDetails(episodeId, if (watched) 1 else 0, null).await(connection)
+                getApplication<Application>().syncSingle(tvshowId = tvshowId)
+                if (undoable) message(string(if (watched) R.string.marked_watched else R.string.marked_unwatched)) {
+                    setEpisodeWatched(tvshowId, episodeId, !watched, undoable = false)
+                }
+            } catch (e: KodiException) {
+                message(e.message ?: "")
+            }
+        }
+
+    /** Where a movie or episode was stopped, in seconds, or 0 */
+    suspend fun resumePoint(movieId: Int = -1, episodeId: Int = -1): Int = try {
+        val resume = when {
+            movieId >= 0 -> VideoLibrary.GetMovieDetails(movieId, VideoType.FieldsMovie.RESUME).await(connection).resume
+            episodeId >= 0 -> VideoLibrary.GetEpisodeDetails(episodeId, VideoType.FieldsEpisode.RESUME)
+                .await(connection).resume
+            else -> null
+        }
+        resume?.position?.toInt() ?: 0
+    } catch (e: KodiException) {
+        0
+    }
+
+    /** Movies started but not finished, most recently played first */
+    suspend fun moviesInProgress(): List<InProgressItem> = try {
+        val hostInfo = hostManager.hostInfo
+        VideoLibrary.GetMovies(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsMovie.TITLE,
+                               VideoType.FieldsMovie.YEAR, VideoType.FieldsMovie.ART, VideoType.FieldsMovie.THUMBNAIL,
+                               VideoType.FieldsMovie.RESUME, VideoType.FieldsMovie.LASTPLAYED)
+            .await(connection).items
+            .sortedByDescending { it.lastplayed.orEmpty() }
+            .map { movie ->
+                InProgressItem(movie.title ?: movie.label ?: "", if (movie.year > 0) movie.year.toString() else "",
+                               hostInfo?.getImageUrl(movie.art?.fanart ?: movie.fanart ?: movie.thumbnail),
+                               movie.resume?.let { if (it.total > 0) (it.position / it.total).toFloat() else 0f } ?: 0f,
+                               PlaylistType.Item().apply { movieid = movie.movieid }, movieId = movie.movieid,
+                               lastPlayed = movie.lastplayed.orEmpty())
+            }
+    } catch (e: KodiException) {
+        emptyList()
+    }
+
+    /** Episodes started but not finished, most recently played first */
+    suspend fun episodesInProgress(): List<InProgressItem> = try {
+        val hostInfo = hostManager.hostInfo
+        VideoLibrary.GetEpisodes(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsEpisode.TITLE,
+                                 VideoType.FieldsEpisode.SHOWTITLE, VideoType.FieldsEpisode.SEASON,
+                                 VideoType.FieldsEpisode.EPISODE, VideoType.FieldsEpisode.THUMBNAIL,
+                                 VideoType.FieldsEpisode.RESUME, VideoType.FieldsEpisode.TVSHOWID,
+                                 VideoType.FieldsEpisode.LASTPLAYED)
+            .await(connection)
+            .sortedByDescending { it.lastplayed.orEmpty() }
+            .map { episode ->
+                InProgressItem(episode.title ?: episode.label ?: "",
+                               listOfNotNull(episode.showtitle, "S%02d E%02d".format(episode.season, episode.episode))
+                                   .joinToString(" · "),
+                               hostInfo?.getImageUrl(episode.thumbnail),
+                               episode.resume?.let { if (it.total > 0) (it.position / it.total).toFloat() else 0f } ?: 0f,
+                               PlaylistType.Item().apply { episodeid = episode.episodeid },
+                               tvshowId = episode.tvshowid, episodeId = episode.episodeid,
+                               lastPlayed = episode.lastplayed.orEmpty())
+            }
+    } catch (e: KodiException) {
+        emptyList()
+    }
+
+    /** Everything started but not finished, movies and episodes together, most recently played first */
+    suspend fun inProgress(): List<InProgressItem> = coroutineScope {
+        val movies = async { moviesInProgress() }
+        val episodes = async { episodesInProgress() }
+        (movies.await() + episodes.await()).sortedByDescending { it.lastPlayed }
+    }
+
+    /** Wakes the media center with a Wake-on-LAN packet, if its MAC address is known */
+    fun wakeUp() {
+        val hostInfo = hostManager.hostInfo ?: return
+        UIUtils.sendWolAsync(getApplication(), hostInfo)
+        message(R.string.wol_sent)
+    }
+
+    val canWakeUp: Boolean get() = !hostManager.hostInfo?.macAddress.isNullOrBlank()
 
     /** Plays the item at [position] of the queue */
     fun playQueueItem(position: Int) = withPlayer { Player.GoTo(it, position) }
@@ -277,9 +535,126 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun removeQueueItem(position: Int) {
         val playlistId = _state.value.playlistId
         if (playlistId < 0) return
-        run(Playlist.Remove(playlistId, position))
-        // Show it gone right away; Kodi's notification refreshes the queue
-        _queue.update { items -> items.filter { it.position != position } }
+        val removed = _queue.value.firstOrNull { it.position == position }
+        changeQueue(Playlist.Remove(playlistId, position))
+        // Show it gone right away, renumbered so a second removal names the right item
+        _queue.update { items ->
+            items.filter { it.position != position }.mapIndexed { index, item -> item.copy(position = index) }
+        }
+        val item = removed?.item ?: return
+        message(string(R.string.removed_from_queue, removed.title)) {
+            changeQueue(Playlist.Insert(playlistId, position, item))
+        }
+    }
+
+    /**
+     * Sends a queue change, then reads the queue back: Kodi announces queue changes over TCP only, so a media
+     * center reached over HTTP would otherwise keep showing the old queue
+     */
+    private fun changeQueue(method: ApiMethod<String>) {
+        viewModelScope.launch {
+            try {
+                method.await(connection)
+            } catch (e: KodiException) {
+                message(e.message ?: "")
+            }
+            observer?.refreshPlaylists()
+        }
+    }
+
+    /** Moves a queue item from [from] to [to], by swapping it along its neighbours */
+    fun moveQueueItem(from: Int, to: Int) {
+        val playlistId = _state.value.playlistId
+        if (playlistId < 0 || from == to) return
+        // Show the new order right away
+        _queue.update { items ->
+            val list = items.toMutableList()
+            val moved = list.removeAt(from)
+            list.add(to, moved)
+            list.mapIndexed { index, item -> item.copy(position = index) }
+        }
+        _state.update {
+            it.copy(queuePosition = when (it.queuePosition) {
+                from -> to
+                in minOf(from, to)..maxOf(from, to) -> if (from < to) it.queuePosition - 1 else it.queuePosition + 1
+                else -> it.queuePosition
+            })
+        }
+        viewModelScope.launch {
+            try {
+                val step = if (to > from) 1 else -1
+                var position = from
+                while (position != to) {
+                    Playlist.Swap(playlistId, position, position + step).await(connection)
+                    position += step
+                }
+            } catch (e: KodiException) {
+                message(e.message ?: "")
+            }
+            observer?.refreshPlaylists()
+        }
+    }
+
+    // The sleep timer
+
+    val sleepTimer: StateFlow<SleepTimer?> = SleepTimers.timer
+
+    fun setSleepTimer(minutes: Int?) {
+        when (minutes) {
+            null -> SleepTimers.cancel()
+            0 -> {
+                SleepTimers.endOfItem(_state.value.title)
+                message(R.string.sleep_timer_set_end)
+            }
+            else -> {
+                SleepTimers.start(getApplication(), minutes)
+                message(R.string.sleep_timer_set, minutes)
+            }
+        }
+    }
+
+    /** Albums played lately, newest first */
+    suspend fun recentlyPlayedAlbums(): List<AlbumSummary> = try {
+        val hostInfo = hostManager.hostInfo
+        AudioLibrary.GetRecentlyPlayedAlbums(ListType.Limits(0, 15), AudioType.FieldsAlbum.TITLE,
+                                             AudioType.FieldsAlbum.DISPLAYARTIST, AudioType.FieldsAlbum.THUMBNAIL)
+            .await(connection).items
+            .map { AlbumSummary(it.albumid, it.title ?: it.label ?: "", it.displayartist.orEmpty(),
+                                hostInfo?.getImageUrl(it.thumbnail)) }
+    } catch (e: KodiException) {
+        emptyList()
+    }
+
+    /** Whether a media center answers, and what it's playing. Uses its own short-lived connection */
+    suspend fun hostStatus(host: HostInfo): HostStatus {
+        val hostConnection = HostConnection(host, 3000).apply { setProtocol(HostConnection.PROTOCOL_HTTP) }
+        return try {
+            withTimeoutOrNull(4000) {
+                val player = Player.GetActivePlayers().await(hostConnection).firstOrNull()
+                    ?: return@withTimeoutOrNull HostStatus(true)
+                val item = Player.GetItem(player.playerid, ListType.FieldsAll.TITLE, ListType.FieldsAll.SHOWTITLE)
+                    .await(hostConnection)
+                HostStatus(true, listOfNotNull(item.showtitle?.takeIf { it.isNotBlank() },
+                                               item.title?.takeIf { it.isNotBlank() } ?: item.label)
+                    .joinToString(" · ").ifEmpty { null })
+            } ?: HostStatus(false)
+        } catch (e: KodiException) {
+            HostStatus(false)
+        } finally {
+            hostConnection.disconnect()
+        }
+    }
+
+    /** Switches to the next media center, returning its name, or null if there's only one */
+    fun switchToNextHost(): String? {
+        val hosts = hostManager.hosts
+        if (hosts.size < 2) return null
+        val index = hosts.indexOfFirst { it.id == hostManager.hostInfo?.id }
+        val next = hosts[(index + 1) % hosts.size]
+        hostManager.switchHost(next)
+        startObserving()
+        message(R.string.switched_to, next.name)
+        return next.name
     }
 
     fun setAudioStream(index: Int) = withPlayer { Player.SetAudioStream(it, index) }
@@ -350,7 +725,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         _queue.value = items.mapIndexed { position, item ->
             val (title, subtitle, art) = describe(item)
             QueueItem(position, title, subtitle, hostInfo?.getImageUrl(art),
-                      if (item.duration > 0) item.duration else item.runtime)
+                      if (item.duration > 0) item.duration else item.runtime, playlistItem(item))
         }
     }
 
@@ -360,6 +735,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private fun setStopped() {
         ticker?.cancel()
+        if (SleepTimers.timer.value?.endOfItem == true) SleepTimers.cancel()
         _state.update {
             it.copy(playback = PlaybackState.STOPPED, playerId = -1, playlistId = -1, queuePosition = -1, title = "", subtitle = "", artUrl = null,
                     fanartUrl = null, timeSeconds = 0, totalSeconds = 0, speed = 0)
@@ -371,6 +747,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
                               item: ListType.ItemsAll, playback: PlaybackState) {
         val hostInfo = hostManager.hostInfo
         val (title, subtitle, art) = describe(item)
+        val sleepAfter = SleepTimers.itemTitle
+        if (SleepTimers.timer.value?.endOfItem == true && sleepAfter != null && title != sleepAfter) {
+            SleepTimers.stopPlayback(getApplication())
+        }
         _state.update {
             it.copy(
                 connection = ConnectionState.CONNECTED,
@@ -419,6 +799,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         listOfNotNull(name?.takeIf { it.isNotBlank() }, language?.takeIf { it.isNotBlank() })
             .joinToString(" · ").ifEmpty { "#${index + 1}" }
 
+    /** What to add back to the queue to undo removing [item] */
+    private fun playlistItem(item: ListType.ItemsAll): PlaylistType.Item? = PlaylistType.Item().apply {
+        when {
+            item.type == ListType.ItemsAll.TYPE_MOVIE && item.id > 0 -> movieid = item.id
+            item.type == ListType.ItemsAll.TYPE_EPISODE && item.id > 0 -> episodeid = item.id
+            item.type == ListType.ItemsAll.TYPE_SONG && item.id > 0 -> songid = item.id
+            item.type == ListType.ItemsAll.TYPE_MUSIC_VIDEO && item.id > 0 -> musicvideoid = item.id
+            !item.file.isNullOrBlank() -> file = item.file
+            else -> return null
+        }
+    }
+
     private data class Description(val title: String, val subtitle: String, val art: String?)
 
     private fun describe(item: ListType.ItemsAll): Description = when {
@@ -436,7 +828,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             item.thumbnail ?: item.fanart)
         item.type == ListType.ItemsAll.TYPE_MOVIE -> Description(
             item.title ?: item.label ?: "",
-            listOfNotNull(if (item.year > 0) item.year.toString() else null, item.tagline).joinToString(" · "),
+            listOfNotNull(if (item.year > 0) item.year.toString() else null, item.tagline)
+                .filter { it.isNotBlank() }.joinToString(" · "),
             item.thumbnail ?: item.fanart)
         item.type == ListType.ItemsAll.TYPE_CHANNEL -> Description(
             item.label ?: item.title ?: "", item.channel ?: "", item.thumbnail ?: item.fanart)
