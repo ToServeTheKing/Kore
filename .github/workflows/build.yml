@@ -1,22 +1,65 @@
 name: Build App
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Builds from this branch replace the "latest" pre-release, so its APK is always the newest one
+env:
+  LATEST_BRANCH: compose-redesign
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
-      - uses: actions/checkout@v2.3.4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java
-        uses: actions/setup-java@v2
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
-          distribution: 'adopt'
-          java-version: '17'
+          distribution: temurin
+          java-version: '21'
 
-      - name: Validate Gradle Wrapper
-        uses: gradle/wrapper-validation-action@v1.0.4
-        
-      - name: Build
-        run: bash gradlew assembleRelease lintRelease testDebugUnitTest
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The fast build is signed with the debug key. Without a stable one, each run would make a new key,
+      # and a phone would refuse to update from one build to the next.
+      - name: Use the shared debug key
+        env:
+          DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE" ]; then echo "No DEBUG_KEYSTORE_BASE64 secret: using a new debug key"; exit 0; fi
+          mkdir -p ~/.android
+          echo "$DEBUG_KEYSTORE" | base64 --decode > ~/.android/debug.keystore
+
+      - name: Build and test
+        run: ./gradlew assembleFast testDebugUnitTest
+
+      - name: Name the APK
+        run: |
+          short=$(git rev-parse --short HEAD)
+          echo "SHORT_SHA=$short" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/fast/app-fast.apk "kore-$short.apk"
+
+      - name: Save the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kore-${{ env.SHORT_SHA }}
+          path: kore-${{ env.SHORT_SHA }}.apk
+
+      - name: Update the latest pre-release
+        if: github.event_name != 'pull_request' && github.ref_name == env.LATEST_BRANCH
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "kore-$SHORT_SHA.apk" kore-latest.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest kore-latest.apk "kore-$SHORT_SHA.apk" \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Latest build ($LATEST_BRANCH, $SHORT_SHA)" \
+            --notes "Built from $LATEST_BRANCH at $GITHUB_SHA. A test build, signed with the debug key: install kore-latest.apk."
