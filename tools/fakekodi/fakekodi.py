@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 START = time.time()
 PLAYING = True
+PAUSED = False
+VOLUME = 60
 VERBOSE = False
 
 def playing():
@@ -223,11 +225,34 @@ MOVIE = MOVIES[6]
 QUEUE = [MOVIES[i] for i in (6, 1, 4, 11, 19, 23)]
 
 def result(method, params):
-    global PLAYING
+    global PLAYING, PAUSED, MOVIE, VOLUME
     if VERBOSE:
         sys.stderr.write("%s %s\n" % (method, json.dumps(params)[:200] if params else "")); sys.stderr.flush()
     if method == "Player.Stop": PLAYING = False
-    if method == "Player.Open": PLAYING = True
+    if method == "Player.Open":
+        PLAYING, PAUSED = True, False
+        item = (params or {}).get("item") or {}
+        chosen = next((m for m in MOVIES if m["movieid"] == item.get("movieid")), None) or \
+                 next((e for e in EPISODES if e["episodeid"] == item.get("episodeid")), None)
+        if chosen: MOVIE = chosen
+        return "OK"
+    if method == "Application.SetVolume":
+        volume = (params or {}).get("volume")
+        if volume == "increment": VOLUME = min(100, VOLUME + 5)
+        elif volume == "decrement": VOLUME = max(0, VOLUME - 5)
+        elif isinstance(volume, int): VOLUME = max(0, min(100, volume))
+        return VOLUME
+    if method == "Player.PlayPause":
+        PAUSED = not PAUSED
+        return {"speed": 0 if PAUSED else 1}
+    if method == "Player.GoTo" and MOVIE in QUEUE:
+        to = (params or {}).get("to")
+        index = QUEUE.index(MOVIE)
+        if to == "next": index = min(index + 1, len(QUEUE) - 1)
+        elif to == "previous": index = max(index - 1, 0)
+        elif isinstance(to, int): index = max(0, min(to, len(QUEUE) - 1))
+        MOVIE, PAUSED = QUEUE[index], False
+        return "OK"
     found = library(method, params)
     if found is None: found = music(method, params)
     if found is not None: return found
@@ -236,14 +261,14 @@ def result(method, params):
     if method == "JSONRPC.Version": return {"version": {"major": 13, "minor": 5, "patch": 0}}
     if method == "JSONRPC.Introspect": return {}
     if method == "Application.GetProperties":
-        return {"volume": 60, "muted": False, "name": "Kodi",
+        return {"volume": VOLUME, "muted": False, "name": "Kodi",
                 "version": {"major": 21, "minor": 1, "revision": "", "tag": "stable"}}
     if method == "Player.GetActivePlayers":
         return [{"playerid": 1, "type": "video", "playertype": "internal"}] if on else []
     if method == "Player.GetProperties":
         elapsed = (time.time() - START + 700) % MOVIE["runtime"]
-        return {"speed": 1, "time": t(elapsed), "totaltime": t(MOVIE["runtime"]), "percentage": elapsed * 100 / MOVIE["runtime"],
-                "playlistid": 1, "position": 0, "shuffled": False, "repeat": "off", "type": "video",
+        return {"speed": 0 if PAUSED else 1, "position": QUEUE.index(MOVIE) if MOVIE in QUEUE else 0, "time": t(elapsed), "totaltime": t(MOVIE["runtime"]), "percentage": elapsed * 100 / MOVIE["runtime"],
+                "playlistid": 1, "shuffled": False, "repeat": "off", "type": "video",
                 "canseek": True, "partymode": False, "live": False, "audiostreams": [], "subtitles": [],
                 "subtitleenabled": False, "currentaudiostream": None, "currentsubtitle": None, "videostreams": []}
     if method == "Player.GetItem": return {"item": MOVIE if on else {"type": "unknown", "label": ""}}
