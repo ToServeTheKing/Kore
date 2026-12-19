@@ -50,6 +50,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -172,6 +174,10 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
         currentDestination?.hierarchy?.any { it.hasRoute(top.route::class) } == true
     }?.also { lastTab = it } ?: lastTab
     val onRemote = currentDestination?.hasRoute(RemoteRoute::class) != false
+    // Whether the remote is still on screen, including while it gives way to another tab, so the mini player
+    // never squeezes it on the way out
+    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
+    val remoteShown = onRemote || visibleEntries.any { it.destination.hasRoute(RemoteRoute::class) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     val openPlayer by playerViewModel.openPlayer.collectAsStateWithLifecycle()
     LaunchedEffect(openPlayer) {
@@ -393,12 +399,17 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
                 }
               }
             }
-            // The mini player sits above the navigation bar on every screen except the remote, which has
-            // its own now playing card. Both open the player sheet
-            AnimatedVisibility(!onRemote && shell.isActive,
-                               enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                val playerState by playerViewModel.state.collectAsStateWithLifecycle()
-                MiniPlayer(playerState, playerViewModel, onOpen = { showPlayer = true })
+            // The mini player is docked above the navigation bar on every screen except the remote, which has
+            // its own now playing card. Both open the player sheet. Changing tabs, it's there or not straight
+            // away, as each screen is drawn at its own size; only playback starting or stopping animates it, the
+            // screen above growing or shrinking smoothly with it
+            if (!remoteShown) {
+                AnimatedVisibility(shell.isActive,
+                                   enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                   exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()) {
+                    val playerState by playerViewModel.state.collectAsStateWithLifecycle()
+                    MiniPlayer(playerState, playerViewModel, onOpen = { showPlayer = true })
+                }
             }
           }
           SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
