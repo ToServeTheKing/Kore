@@ -42,12 +42,15 @@ jobs:
           mkdir -p ~/.android
           echo "$DEBUG_KEYSTORE" | base64 --decode > ~/.android/debug.keystore
 
-      # The last Kore release plus this build's number, as in 3.1.0-build.58. The version code goes up with
-      # every build, so a phone takes each one as an update
+      # The last Kore release plus this build's number as a fourth part, as in 3.1.0.58: a plain numeric
+      # version that update checkers such as Obtainium can compare (they don't understand "-build.58").
+      # The version code goes up with every build, so a phone takes each one as an update
       - name: Work out the version
         run: |
-          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-build.*' 2>/dev/null || echo v0.0.0)
-          echo "VERSION=${base#v}-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*.*.*.*' --exclude '*-build.*' \
+                 2>/dev/null || echo v0.0.0)
+          base=${base#v}
+          echo "VERSION=${base%%-*}.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
 
       - name: Build and test
@@ -71,9 +74,11 @@ jobs:
             --target "$GITHUB_SHA" --latest \
             --title "Kore $VERSION" \
             --notes "$(git log -1 --format=%s) ($LATEST_BRANCH at ${GITHUB_SHA::7}). A test build, signed with the debug key."
-          # The old single "latest" pre-release, from before builds had their own releases
+          # Older naming schemes: the single "latest" pre-release, and versions like 3.1.0-build.6
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep -- '-build\.' \
+            | xargs -r -I{} gh release delete {} --yes --cleanup-tag
           # Keep the newest few builds
           gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' \
-            | grep -- '-build\.' | tail -n +$((KEEP_RELEASES + 1)) \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | tail -n +$((KEEP_RELEASES + 1)) \
             | xargs -r -I{} gh release delete {} --yes --cleanup-tag
