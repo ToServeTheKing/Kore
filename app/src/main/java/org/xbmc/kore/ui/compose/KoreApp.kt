@@ -50,6 +50,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -408,7 +409,11 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()) {
                     val playerState by playerViewModel.state.collectAsStateWithLifecycle()
-                    MiniPlayer(playerState, playerViewModel, onOpen = { showPlayer = true })
+                    // On the navigation bar's colour, so the card sits on the bar as one docked piece rather than
+                    // in a pale frame of the screen's background
+                    Surface(color = NavigationBarDefaults.containerColor) {
+                        MiniPlayer(playerState, playerViewModel, onOpen = { showPlayer = true })
+                    }
                 }
             }
           }
