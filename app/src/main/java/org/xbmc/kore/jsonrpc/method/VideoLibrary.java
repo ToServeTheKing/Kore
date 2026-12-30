@@ -207,6 +207,25 @@ public class VideoLibrary {
             if (rating != null) addParameterToRequest("rating", rating);
         }
 
+        /**
+         * Update what has been watched of the given movie. Null leaves a value as it is
+         *
+         * @param movieid Id
+         * @param resume Where it was stopped, 0 being nowhere
+         */
+        public SetMovieDetails(int movieid, Integer playcount, String lastplayed, VideoType.Resume resume) {
+            super();
+            addParameterToRequest("movieid", movieid);
+            if (playcount != null) addParameterToRequest("playcount", playcount);
+            if (lastplayed != null) addParameterToRequest("lastplayed", lastplayed);
+            if (resume != null) {
+                final ObjectNode node = objectMapper.createObjectNode();
+                node.put(VideoType.Resume.POSITION, resume.position);
+                node.put(VideoType.Resume.TOTAL, resume.total);
+                addParameterToRequest("resume", node);
+            }
+        }
+
         @Override
         public String getMethodName() {
             return METHOD_NAME;
@@ -323,6 +342,25 @@ public class VideoLibrary {
             addParameterToRequest("episodeid", episodeid);
             if (playcount != null) addParameterToRequest("playcount", playcount);
             if (rating != null) addParameterToRequest("rating", rating);
+        }
+
+        /**
+         * Update what has been watched of the given episode. Null leaves a value as it is
+         *
+         * @param episodeid Id
+         * @param resume Where it was stopped, 0 being nowhere
+         */
+        public SetEpisodeDetails(int episodeid, Integer playcount, String lastplayed, VideoType.Resume resume) {
+            super();
+            addParameterToRequest("episodeid", episodeid);
+            if (playcount != null) addParameterToRequest("playcount", playcount);
+            if (lastplayed != null) addParameterToRequest("lastplayed", lastplayed);
+            if (resume != null) {
+                final ObjectNode node = objectMapper.createObjectNode();
+                node.put(VideoType.Resume.POSITION, resume.position);
+                node.put(VideoType.Resume.TOTAL, resume.total);
+                addParameterToRequest("resume", node);
+            }
         }
 
         @Override

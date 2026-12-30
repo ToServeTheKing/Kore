@@ -15,6 +15,8 @@
  */
 package org.xbmc.kore.jsonrpc.type;
 
+import android.os.SystemClock;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -153,6 +155,26 @@ public class PlayerType {
         public final GlobalType.Time totaltime;
         public final String type;
 
+        /**
+         * How fast a video plays with its sound, 1 being normal. Kodi doesn't have it among the properties, so it's
+         * read separately and put here
+         */
+        public double tempo = 1;
+        /** When this was received, in {@link SystemClock#elapsedRealtime()} */
+        public final long receivedAt = SystemClock.elapsedRealtime();
+
+        /** How fast the playback time runs: 0 when paused, 2 at double speed */
+        public double rate() {
+            return (speed == 1) ? tempo : speed;
+        }
+
+        /** Where playback is, in milliseconds, at a time of {@link SystemClock#elapsedRealtime()} */
+        public long positionMillis(long at) {
+            if (time == null) return 0;
+            final long position = time.toMiliseconds() + time.milliseconds + Math.round((at - receivedAt) * rate());
+            final long total = (totaltime == null) ? 0 : totaltime.toMiliseconds();
+            return Math.max(0, (total > 0) ? Math.min(position, total) : position);
+        }
 
         public PropertyValue(JsonNode node) {
             audiostreams = node.has(AUDIOSTREAMS) ? AudioStream.getListAudioStream(node.get(AUDIOSTREAMS)) : null;

@@ -157,11 +157,12 @@ private fun Content() {
         pending = prefs[PENDING],
     )
     val showsArt = data.title.isNotEmpty() || data.resumeTitle.isNotEmpty()
-    Body(data, if (showsArt && (prefs[ART_VERSION] ?: 0L) > 0) loadArt(context) else null)
+    val art = prefs[ART_FILE].orEmpty()
+    Body(data, if (showsArt && art.isNotEmpty()) loadArt(context, art) else null)
 }
 
-private fun loadArt(context: Context): Bitmap? {
-    val file = NowPlayingWidgets.artFile(context)
+private fun loadArt(context: Context, name: String): Bitmap? {
+    val file = NowPlayingWidgets.artFile(context, name)
     return if (file.exists()) BitmapFactory.decodeFile(file.path) else null
 }
 
@@ -209,8 +210,7 @@ private fun Body(data: WidgetData, art: Bitmap?) {
                 data.hostName.ifEmpty { context.getString(R.string.app_name) },
                 data.pending ?: context.getString(R.string.widget_tap_to_retry))
             data.title.isEmpty() && data.resumeTitle.isEmpty() ->
-                Message(data.hostName.ifEmpty { context.getString(R.string.app_name) },
-                        context.getString(R.string.nothing_playing))
+                Message(context.getString(R.string.nothing_playing), data.pending ?: data.hostName, refresh = true)
             else -> {
                 Backdrop(art, strip)
                 if (data.title.isEmpty()) Resume(data, strip) else if (strip) Strip(data) else Card(data)
@@ -232,7 +232,7 @@ private fun Backdrop(art: Bitmap?, strip: Boolean) {
 
 /** Nothing to show: the media center's name and why, in the middle */
 @Composable
-private fun Message(heading: String, text: String) {
+private fun Message(heading: String, text: String, refresh: Boolean = false) {
     val size = LocalSize.current
     if (size.height < 100.dp) {
         Row(GlanceModifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -243,6 +243,7 @@ private fun Message(heading: String, text: String) {
                                                              fontWeight = FontWeight.Medium))
                 Text(text, maxLines = 1, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 13.sp))
             }
+            if (refresh) Refresh(enabled = true, GlanceTheme.colors.onSurfaceVariant, 44)
         }
     } else {
         Column(GlanceModifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -253,6 +254,7 @@ private fun Message(heading: String, text: String) {
                                                          fontWeight = FontWeight.Medium, textAlign = TextAlign.Center))
             Text(text, maxLines = 2, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 13.sp,
                                                       textAlign = TextAlign.Center))
+            if (refresh) Refresh(enabled = true, GlanceTheme.colors.onSurfaceVariant, 44)
         }
     }
 }
@@ -287,18 +289,16 @@ private fun Card(data: WidgetData) {
     val size = LocalSize.current
     val roomy = size.width >= 250.dp
     Column(GlanceModifier.fillMaxSize().padding(16.dp), verticalAlignment = Alignment.Bottom) {
-        val top = listOfNotNull(data.hostName.takeIf { it.isNotEmpty() }, status(context, data).takeIf { it.isNotEmpty() })
-        if (top.isNotEmpty()) {
-            Text(top.joinToString(" · ").uppercase(), maxLines = 1,
-                 style = TextStyle(color = WhiteSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium))
-            Spacer(GlanceModifier.height(4.dp))
-        }
+        // Where it plays and when it ends, under the title
+        val details = listOfNotNull(data.hostName.takeIf { it.isNotEmpty() }, status(context, data).takeIf { it.isNotEmpty() })
+            .joinToString(" · ")
         if (roomy) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Column(GlanceModifier.defaultWeight()) {
                     Text(data.title, maxLines = 2,
                          style = TextStyle(color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold))
                     SecondLine(data.pending ?: data.subtitle, 14.sp)
+                    SecondLine(details, 12.sp)
                 }
                 Spacer(GlanceModifier.width(8.dp))
                 Controls(data, previous = true, playSize = 52)
@@ -306,7 +306,7 @@ private fun Card(data: WidgetData) {
         } else {
             // Square: the title gets the full width, the buttons go under it
             Text(data.title, maxLines = 2, style = TextStyle(color = White, fontSize = 17.sp, fontWeight = FontWeight.Bold))
-            SecondLine(data.pending ?: data.subtitle, 13.sp)
+            SecondLine(data.pending ?: data.subtitle.ifEmpty { details }, 13.sp)
             Spacer(GlanceModifier.height(8.dp))
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Controls(data, previous = false, playSize = 44)
@@ -322,26 +322,25 @@ private fun Resume(data: WidgetData, strip: Boolean) {
     val enabled = data.pending == null
     val button = @Composable { size: Int ->
         CircleIconButton(
-            ImageProvider(R.drawable.ic_round_play_arrow_24), context.getString(R.string.play),
+            ImageProvider(R.drawable.ic_round_play_arrow_24), context.getString(R.string.resume),
             onClick = actionRunCallback<ResumeAction>(actionParametersOf(
                 ResumeAction.MOVIE_ID to data.resumeMovie, ResumeAction.EPISODE_ID to data.resumeEpisode)),
             enabled = enabled, backgroundColor = if (enabled) White else WhiteFaint, contentColor = Ink,
             modifier = GlanceModifier.size(size.dp))
     }
-    val label = context.getString(R.string.continue_watching).uppercase()
+    // The resume button says enough of why this is here: the title comes first, as when it plays
     if (strip) {
         Row(GlanceModifier.fillMaxSize().padding(start = 16.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(GlanceModifier.defaultWeight()) {
-                Text(label, maxLines = 1, style = TextStyle(color = WhiteSoft, fontSize = 10.sp, fontWeight = FontWeight.Medium))
                 Text(data.resumeTitle, maxLines = 1,
                      style = TextStyle(color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+                SecondLine(data.pending ?: data.resumeSubtitle, 12.sp)
             }
+            Refresh(enabled, White, 38)
             button(44)
         }
     } else {
         Column(GlanceModifier.fillMaxSize().padding(16.dp), verticalAlignment = Alignment.Bottom) {
-            Text(label, maxLines = 1, style = TextStyle(color = WhiteSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium))
-            Spacer(GlanceModifier.height(4.dp))
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Column(GlanceModifier.defaultWeight()) {
                     Text(data.resumeTitle, maxLines = 2,
@@ -349,10 +348,19 @@ private fun Resume(data: WidgetData, strip: Boolean) {
                     SecondLine(data.pending ?: data.resumeSubtitle, 14.sp)
                 }
                 Spacer(GlanceModifier.width(8.dp))
+                Refresh(enabled, White, 44)
                 button(52)
             }
         }
     }
+}
+
+/** Asks the media center again: started from the TV with the app closed, nothing tells the widget */
+@Composable
+private fun Refresh(enabled: Boolean, color: ColorProvider, size: Int) {
+    CircleIconButton(ImageProvider(R.drawable.ic_round_refresh_24), LocalContext.current.getString(R.string.refresh),
+                     onClick = actionRunCallback<RetryAction>(), enabled = enabled, backgroundColor = null,
+                     contentColor = if (enabled) color else WhiteFaint, modifier = GlanceModifier.size(size.dp))
 }
 
 @Composable

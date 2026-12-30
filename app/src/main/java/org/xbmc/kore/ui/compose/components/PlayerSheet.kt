@@ -15,6 +15,8 @@
  */
 package org.xbmc.kore.ui.compose.components
 
+import org.xbmc.kore.ui.compose.library.rememberInProgress
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -113,7 +115,7 @@ private enum class PlayerPage { NOW_PLAYING, UP_NEXT }
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit,
+fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit, idleActions: IdleActions,
                 snackbarHostState: androidx.compose.material3.SnackbarHostState? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
@@ -175,7 +177,7 @@ fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit,
             AnimatedContent(targetState = page, transitionSpec = { fadeIn() togetherWith fadeOut() },
                             label = "player page", modifier = Modifier.weight(1f)) { shown ->
                 when (shown) {
-                    PlayerPage.NOW_PLAYING -> NowPlayingPage(state, viewModel, pull)
+                    PlayerPage.NOW_PLAYING -> NowPlayingPage(state, viewModel, idleActions, pull)
                     PlayerPage.UP_NEXT -> QueuePage(state, queue, viewModel)
                 }
             }
@@ -193,13 +195,16 @@ fun PlayerSheet(viewModel: PlayerViewModel, onDismiss: () -> Unit,
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun NowPlayingPage(state: PlayerState, viewModel: PlayerViewModel, pull: () -> Float) {
-    // Kodi can stop briefly between items, so the sheet stays open and says so
+private fun NowPlayingPage(state: PlayerState, viewModel: PlayerViewModel, idleActions: IdleActions, pull: () -> Float) {
+    // Kodi stops briefly between items: only say nothing plays once that's settled
     if (!state.isActive) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.nothing_playing), style = MaterialTheme.typography.titleMedium,
-                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var settled by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            delay(1200)
+            settled = true
         }
+        val inProgress = rememberInProgress(viewModel)
+        if (settled) IdlePage(inProgress.firstOrNull(), viewModel, idleActions)
         return
     }
     val isVideo = state.playerType == PlayerType.GetActivePlayersReturnType.VIDEO
@@ -235,6 +240,10 @@ private fun NowPlayingPage(state: PlayerState, viewModel: PlayerViewModel, pull:
             TransportControls(state, viewModel, large = true)
             Spacer(Modifier.height(16.dp))
             VolumeAndOptions(state, viewModel)
+            if (isVideo) {
+                Spacer(Modifier.height(16.dp))
+                SpeedPicker(state, viewModel)
+            }
             Spacer(Modifier.height(24.dp))
         }
     }

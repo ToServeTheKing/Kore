@@ -1,7 +1,7 @@
 # Fake Kodi
 
 A stand-in Kodi media center for trying Kore on an emulator without a real TV. It answers Kodi's
-JSON-RPC over HTTP with an invented library and draws placeholder artwork, so every screen has
+JSON-RPC over HTTP and TCP with an invented library, announces what happens as Kodi does, and draws placeholder artwork, so every screen has
 something in it and nothing you tap reaches a real TV.
 
 What it has:
@@ -24,19 +24,25 @@ python3 tools/fakekodi/fakekodi.py --verbose  # print every call the app makes
 
 Artwork needs Pillow (`pip install pillow`); without it the server still runs, with no pictures.
 
-Switch between playing and idle while it runs:
+Do things at the "TV" while it runs, which the app should then show:
 
 ```sh
-curl localhost:8085/stop
-curl localhost:8085/play
+curl localhost:8085/stop                # and /play, /pause, /resume, /next
+curl localhost:8085/seek/3000           # to a time in seconds
+curl localhost:8085/watched/movie/3     # and /unwatched, and episode instead of movie
+curl localhost:8085/drop                # closes the TCP connections
+curl localhost:8085/silent              # keeps them open without answering; /answer ends it
 ```
+
+Playing faster or slower works as in Kodi: only once "Sync playback to display" is on, which it isn't
+at the start.
 
 ## Adding it to Kore on the emulator
 
 Add a media center by hand with these settings:
 
 - Address `10.0.2.2` (the emulator's name for your computer), port `8085`
-- Protocol HTTP; turn off the TCP connection and the EventServer
+- TCP port `9090`, or HTTP only to try the app without notifications; turn off the EventServer
 
 Then pull down on Movies, TV Shows or Music to load the library.
 

@@ -16,6 +16,7 @@
 package org.xbmc.kore.data
 
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -58,7 +60,9 @@ import org.xbmc.kore.jsonrpc.method.GUI
 import org.xbmc.kore.jsonrpc.method.Input
 import org.xbmc.kore.jsonrpc.method.Player
 import org.xbmc.kore.jsonrpc.method.Playlist
+import org.xbmc.kore.jsonrpc.method.Settings as KodiSettings
 import org.xbmc.kore.jsonrpc.method.VideoLibrary
+import org.xbmc.kore.jsonrpc.method.XBMC
 import org.xbmc.kore.jsonrpc.type.PlaylistType
 import org.xbmc.kore.jsonrpc.type.VideoType
 import org.xbmc.kore.utils.UIUtils
@@ -72,6 +76,14 @@ import org.xbmc.kore.jsonrpc.type.PlayerType
 enum class ConnectionState { CONNECTING, CONNECTED, ERROR }
 enum class PlaybackState { STOPPED, PLAYING, PAUSED }
 
+/** Whether the playing item can be played faster or slower */
+enum class TempoStatus {
+    AVAILABLE,
+    /** Kodi's "Sync playback to display" is off, which it needs for this */
+    NEEDS_DISPLAY_SYNC,
+    UNAVAILABLE
+}
+
 data class MediaStream(val index: Int, val name: String)
 
 /** An item of the queue (Kodi's current playlist), [position] being its index in it */
@@ -84,7 +96,7 @@ data class UiMessage(val text: String, val actionLabel: String? = null, val acti
 /** Something started from the app's library that's in progress on the media center */
 data class InProgressItem(val title: String, val subtitle: String, val artUrl: String?, val progress: Float,
                           val item: PlaylistType.Item, val movieId: Int = -1, val tvshowId: Int = -1,
-                          val episodeId: Int = -1, val lastPlayed: String = "")
+                          val episodeId: Int = -1, val lastPlayed: String = "", val secondsLeft: Int = 0)
 
 /** Everything the UI shows about the current host and what's playing on it */
 data class PlayerState(
@@ -104,6 +116,8 @@ data class PlayerState(
     val timeSeconds: Int = 0,
     val totalSeconds: Int = 0,
     val speed: Int = 0,
+    /** How fast it plays, 1 being normal, while [speed] is 1 */
+    val tempo: Double = 1.0,
     val canSeek: Boolean = false,
     val volume: Int = 0,
     val muted: Boolean = false,
@@ -116,6 +130,7 @@ data class PlayerState(
     val subtitlesEnabled: Boolean = false,
 ) {
     val isActive get() = playback != PlaybackState.STOPPED
+    val isVideo get() = playerType == PlayerType.GetActivePlayersReturnType.VIDEO
 }
 
 /** A sleep timer: playback stops at [endsAt] (elapsed realtime), or when the playing item ends */
@@ -178,6 +193,9 @@ data class AlbumSummary(val id: Int, val title: String, val artist: String, val 
 /** Kodi asked for text input (e.g. a search field is focused on the TV) */
 data class InputRequest(val title: String, val value: String)
 
+/** How long a seek made in the app is shown before trusting what the media center says, in ms */
+private const val SEEK_HOLD = 1500L
+
 /** D-pad and other remote keys */
 enum class RemoteKey { UP, DOWN, LEFT, RIGHT, SELECT, BACK, HOME, INFO, CODEC_INFO, CONTEXT_MENU, OSD }
 
@@ -192,12 +210,26 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     HostConnectionObserver.PlayerEventsObserver,
     HostConnectionObserver.PlaylistEventsObserver,
     HostConnectionObserver.ApplicationEventsObserver,
+    HostConnectionObserver.LibraryEventsObserver,
     HostConnectionObserver.ConnectionStatusObserver {
 
     private val hostManager = HostManager.getInstance(application)
     private var observer: HostConnectionObserver? = null
     private var eventServer: EventServerConnection? = null
     private var ticker: Job? = null
+
+    /** Where playback was at a time of [SystemClock.elapsedRealtime], and how fast it has run since */
+    private class Clock(val millis: Long, val at: Long, val rate: Double) {
+        fun millisAt(now: Long) = millis + ((now - at) * rate).toLong()
+    }
+    private var clock = Clock(0, 0, 0.0)
+    /** Until when a seek made here counts for more than what the media center says, which may be from before it */
+    private var seekHeldUntil = 0L
+
+    private var observedHostId = -1
+    private var stoppedObservingAt = 0L
+    /** Whether to check the synced library against the media center when it next answers */
+    private var refreshOnConnect = true
 
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -241,15 +273,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         viewModelScope.launch {
             // Only what a connected media center reports, or that there is none: the state before connecting says
             // nothing about either
-            _state.filter { it.connection == ConnectionState.CONNECTED || hostManager.hostInfo == null }
+            _state.filter { it.connection != ConnectionState.CONNECTING || hostManager.hostInfo == null }
                 .map { s ->
                     if (hostManager.hostInfo == null) WidgetSnapshot(configured = false)
+                    else if (s.connection == ConnectionState.ERROR) WidgetSnapshot(hostName = s.hostName, reachable = false)
                     else if (s.playback == PlaybackState.STOPPED || s.title.isEmpty()) WidgetSnapshot(hostName = s.hostName)
                     else WidgetSnapshot.playing(s.hostName, s.title, s.subtitle, s.fanartUrl ?: s.artUrl,
-                                                s.playback == PlaybackState.PLAYING, s.timeSeconds, s.totalSeconds)
+                                                s.playback == PlaybackState.PLAYING, s.timeSeconds, s.totalSeconds, s.tempo)
                 }
                 .distinctUntilChanged()
                 .collect { NowPlayingWidgets.publish(getApplication(), it) }
+        }
+        // What the widget offers to resume may have been watched, or something else left unfinished since
+        viewModelScope.launch {
+            WatchedLibrary.version.drop(1).collect { NowPlayingWidgets.refreshOffer(getApplication()) }
         }
     }
 
@@ -257,15 +294,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun startObserving() {
         stopObserving()
         val hostInfo: HostInfo? = hostManager.hostInfo
-        _state.value = PlayerState(hostName = hostInfo?.name ?: "", hasHost = hostInfo != null)
-        playlists = emptyList()
-        _queue.value = emptyList()
+        // Back to the app after a moment: what it showed is still about right, and better than nothing until the
+        // media center answers
+        val recent = SystemClock.elapsedRealtime() - stoppedObservingAt < 60_000
+        if (recent && hostInfo != null && hostInfo.id == observedHostId &&
+            _state.value.connection == ConnectionState.CONNECTED) {
+            _state.update { it.copy(hostName = hostInfo.name ?: "") }
+            startTicker()
+        } else {
+            _state.value = PlayerState(hostName = hostInfo?.name ?: "", hasHost = hostInfo != null)
+            playlists = emptyList()
+            _queue.value = emptyList()
+        }
+        observedHostId = hostInfo?.id ?: -1
+        refreshOnConnect = true
         if (hostInfo == null) return
         observer = hostManager.hostConnectionObserver?.also {
             it.registerConnectionStatusObserver(this)
             it.registerPlayerObserver(this)
             it.registerApplicationObserver(this)
             it.registerPlaylistObserver(this)
+            it.registerLibraryObserver(this)
         }
         if (hostInfo.useEventServer) {
             eventServer = EventServerConnection(hostInfo, { success -> if (!success) eventServer = null },
@@ -278,7 +327,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             it.unregisterPlayerObserver(this)
             it.unregisterApplicationObserver(this)
             it.unregisterPlaylistObserver(this)
+            it.unregisterLibraryObserver(this)
             it.unregisterConnectionStatusObserver(this)
+            stoppedObservingAt = SystemClock.elapsedRealtime()
         }
         observer = null
         eventServer?.quit()
@@ -352,9 +403,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         false
     }
 
-    private inline fun withPlayer(noinline onError: () -> Unit = {}, block: (Int) -> ApiMethod<*>) {
+    /**
+     * Sends a command to the player, then reads what's playing: over HTTP nothing announces the change, and even
+     * over TCP not every change is
+     */
+    private fun command(onError: () -> Unit = {}, settle: Long = 300, block: (Int) -> ApiMethod<*>) {
         val id = _state.value.playerId
-        if (id >= 0) run(block(id), onError)
+        if (id < 0) return
+        viewModelScope.launch {
+            try {
+                block(id).await(connection)
+                delay(settle)
+            } catch (e: KodiException) {
+                onError()
+                message(e.message ?: "Error ${e.code}")
+            }
+            observer?.refreshWhatsPlaying()
+        }
     }
 
     /** Shows the change right away, Kodi's notification confirms it, and an error puts it back */
@@ -362,24 +427,56 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         val before = _state.value
         if (before.playerId < 0) return
         _state.update(change)
-        withPlayer(onError = {
-            _state.update { it.copy(playback = before.playback, shuffled = before.shuffled, repeat = before.repeat) }
-            if (_state.value.playback == PlaybackState.PLAYING) startTicker() else ticker?.cancel()
+        command(onError = {
+            _state.update { it.copy(playback = before.playback, shuffled = before.shuffled, repeat = before.repeat,
+                                    tempo = before.tempo) }
+            setRate()
         }, block = send)
     }
 
     fun playPause() {
+        // What to do, not just to toggle: if the TV was paused meanwhile, pausing must not start it
+        val play = _state.value.playback != PlaybackState.PLAYING
         optimistic({
-            it.copy(playback = if (it.playback == PlaybackState.PLAYING) PlaybackState.PAUSED else PlaybackState.PLAYING)
-        }) { Player.PlayPause(it) }
-        if (_state.value.playback == PlaybackState.PLAYING) startTicker() else ticker?.cancel()
+            it.copy(playback = if (play) PlaybackState.PLAYING else PlaybackState.PAUSED, speed = if (play) 1 else 0)
+        }) { Player.PlayPause(it, play) }
+        setRate()
     }
 
-    fun stop() = withPlayer { Player.Stop(it) }
-    fun next() = withPlayer { Player.GoTo(it, Player.GoTo.NEXT) }
-    fun previous() = withPlayer { Player.GoTo(it, Player.GoTo.PREVIOUS) }
-    fun fastForward() = withPlayer { Player.SetSpeed(it, GlobalType.IncrementDecrement.INCREMENT) }
-    fun rewind() = withPlayer { Player.SetSpeed(it, GlobalType.IncrementDecrement.DECREMENT) }
+    /** Plays faster or slower than normal, 1 being normal. The sound keeps its pitch */
+    fun setTempo(tempo: Double) {
+        optimistic({ it.copy(tempo = tempo) }) { Player.SetTempo(it, tempo) }
+        setRate()
+    }
+
+    suspend fun tempoStatus(): TempoStatus = try {
+        val available = XBMC.GetInfoBooleans(XBMC.PLAYER_TEMPO_ENABLED).await(connection)
+        when {
+            available[XBMC.PLAYER_TEMPO_ENABLED] == true -> TempoStatus.AVAILABLE
+            KodiSettings.GetSettingValue(KodiSettings.VIDEOPLAYER_USEDISPLAYASCLOCK).await(connection)
+                ?.asBoolean() == false -> TempoStatus.NEEDS_DISPLAY_SYNC
+            else -> TempoStatus.UNAVAILABLE
+        }
+    } catch (e: KodiException) {
+        TempoStatus.UNAVAILABLE
+    }
+
+    /** Turns on "Sync playback to display", returning whether speed can be changed now */
+    suspend fun enableDisplaySync(): TempoStatus {
+        try {
+            KodiSettings.SetSettingValue(KodiSettings.VIDEOPLAYER_USEDISPLAYASCLOCK, true).await(connection)
+            delay(500)
+        } catch (e: KodiException) {
+            message(e.message ?: "")
+        }
+        return tempoStatus()
+    }
+
+    fun stop() = command { Player.Stop(it) }
+    fun next() = command(settle = 700) { Player.GoTo(it, Player.GoTo.NEXT) }
+    fun previous() = command(settle = 700) { Player.GoTo(it, Player.GoTo.PREVIOUS) }
+    fun fastForward() = command { Player.SetSpeed(it, GlobalType.IncrementDecrement.INCREMENT) }
+    fun rewind() = command { Player.SetSpeed(it, GlobalType.IncrementDecrement.DECREMENT) }
     fun toggleShuffle() = optimistic({ it.copy(shuffled = !it.shuffled) }) { Player.SetShuffle(it) }
     fun cycleRepeat() = optimistic({
         it.copy(repeat = when (it.repeat) {
@@ -393,13 +490,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     fun seekStep(forward: Boolean): Boolean {
         val state = _state.value
         if (state.playerId < 0 || !state.canSeek) return false
-        run(Player.Seek(state.playerId, if (forward) Player.Seek.FORWARD else Player.Seek.BACKWARD))
+        command { Player.Seek(it, if (forward) Player.Seek.FORWARD else Player.Seek.BACKWARD) }
         return true
     }
 
     fun seekTo(seconds: Int) {
-        withPlayer { Player.Seek(it, PlayerType.PositionTime(seconds)) }
+        val now = SystemClock.elapsedRealtime()
+        clock = Clock(seconds * 1000L, now, clock.rate)
+        seekHeldUntil = now + SEEK_HOLD
         _state.update { it.copy(timeSeconds = seconds) }
+        command(onError = { seekHeldUntil = 0 }, settle = SEEK_HOLD) {
+            Player.Seek(it, PlayerType.PositionTime(seconds))
+        }
     }
 
     fun setVolume(volume: Int) {
@@ -422,6 +524,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         _messages.tryEmit(UiMessage(text, if (undo != null) string(R.string.undo) else null, undo))
     }
     private fun message(resId: Int, vararg args: Any) = message(string(resId, *args))
+
+    /** Shows a message */
+    fun say(resId: Int) = message(resId)
 
     /** Plays a library item on the media center, and says so */
     fun play(item: PlaylistType.Item, resume: Boolean = false) = viewModelScope.launch {
@@ -461,30 +566,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
-    fun setMovieWatched(movieId: Int, watched: Boolean, undoable: Boolean = true): Job = viewModelScope.launch {
-        try {
-            VideoLibrary.SetMovieDetails(movieId, if (watched) 1 else 0, null).await(connection)
-            getApplication<Application>().syncSingle(movieId = movieId)
-            if (undoable) message(string(if (watched) R.string.marked_watched else R.string.marked_unwatched)) {
-                setMovieWatched(movieId, !watched, undoable = false)
+    fun setMovieWatched(movieId: Int, watched: Boolean) = setWatched(watched) { listOf(LibraryVideo(movieId)) }
+
+    fun setEpisodeWatched(tvshowId: Int, episodeId: Int, watched: Boolean) =
+        setWatched(watched) { listOf(LibraryVideo(episodeId, tvshowId)) }
+
+    /** Marks a whole show, or one of its seasons */
+    fun setShowWatched(tvshowId: Int, watched: Boolean, season: Int? = null) =
+        setWatched(watched) { WatchedLibrary.episodes(getApplication(), tvshowId, season) }
+
+    private fun setWatched(watched: Boolean, videos: suspend () -> List<LibraryVideo>) {
+        viewModelScope.launch {
+            try {
+                val all = videos()
+                if (all.isEmpty()) return@launch
+                val before = WatchedLibrary.setWatched(getApplication(), all, watched)
+                val text = if (all.size == 1) string(if (watched) R.string.marked_watched else R.string.marked_unwatched)
+                    else getApplication<Application>().resources.getQuantityString(
+                        if (watched) R.plurals.episodes_marked_watched else R.plurals.episodes_marked_unwatched,
+                        before.size.takeIf { it > 0 } ?: all.size, before.size.takeIf { it > 0 } ?: all.size)
+                message(text, undo = if (before.isEmpty()) null else ({ restoreWatched(before) }))
+            } catch (e: KodiException) {
+                message(R.string.marking_failed, e.message ?: "")
             }
-        } catch (e: KodiException) {
-            message(e.message ?: "")
         }
     }
 
-    fun setEpisodeWatched(tvshowId: Int, episodeId: Int, watched: Boolean, undoable: Boolean = true): Job =
+    private fun restoreWatched(before: List<WatchedBefore>) {
         viewModelScope.launch {
             try {
-                VideoLibrary.SetEpisodeDetails(episodeId, if (watched) 1 else 0, null).await(connection)
-                getApplication<Application>().syncSingle(tvshowId = tvshowId)
-                if (undoable) message(string(if (watched) R.string.marked_watched else R.string.marked_unwatched)) {
-                    setEpisodeWatched(tvshowId, episodeId, !watched, undoable = false)
-                }
+                WatchedLibrary.restore(getApplication(), before)
             } catch (e: KodiException) {
-                message(e.message ?: "")
+                message(R.string.marking_failed, e.message ?: "")
             }
         }
+    }
 
     /** Where a movie or episode was stopped, in seconds, or 0 */
     suspend fun resumePoint(movieId: Int = -1, episodeId: Int = -1): Int = try {
@@ -499,10 +615,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         0
     }
 
-    /** Movies started but not finished, most recently played first */
-
-    /** Everything started but not finished, movies and episodes together, most recently played first */
-    suspend fun inProgress(): List<InProgressItem> = loadInProgress(hostManager)
+    /** Everything started but not finished, most recently played first, or null if it couldn't be read */
+    suspend fun inProgress(): List<InProgressItem>? = try {
+        loadInProgress(hostManager)
+    } catch (e: KodiException) {
+        null
+    }
 
     /** Wakes the media center with a Wake-on-LAN packet, if its MAC address is known */
     fun wakeUp() {
@@ -514,7 +632,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     val canWakeUp: Boolean get() = !hostManager.hostInfo?.macAddress.isNullOrBlank()
 
     /** Plays the item at [position] of the queue */
-    fun playQueueItem(position: Int) = withPlayer { Player.GoTo(it, position) }
+    fun playQueueItem(position: Int) = command(settle = 700) { Player.GoTo(it, position) }
 
     fun removeQueueItem(position: Int) {
         val playlistId = _state.value.playlistId
@@ -641,9 +759,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         return next.name
     }
 
-    fun setAudioStream(index: Int) = withPlayer { Player.SetAudioStream(it, index) }
+    fun setAudioStream(index: Int) = command { Player.SetAudioStream(it, index) }
 
-    fun setSubtitle(index: Int?) = withPlayer {
+    fun setSubtitle(index: Int?) = command {
         if (index == null) Player.SetSubtitle(it, Player.SetSubtitle.OFF, true)
         else Player.SetSubtitle(it, index, true)
     }
@@ -655,14 +773,45 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         PowerAction.SHUTDOWN -> KodiSystem.Shutdown()
     })
 
-    enum class PowerAction { QUIT, SUSPEND, REBOOT, SHUTDOWN }
+    /**
+     * What the machine Kodi runs on can do: a Raspberry Pi can't suspend, for one. Everything is offered if Kodi
+     * doesn't say
+     */
+    suspend fun powerActions(): List<PowerAction> {
+        val can: Map<String, Boolean> = try {
+            XBMC.GetInfoBooleans(*PowerAction.entries.mapNotNull { it.condition }.toTypedArray()).await(connection)
+        } catch (_: KodiException) {
+            emptyMap()
+        }
+        return PowerAction.entries.filter { can[it.condition] != false }
+    }
+
+    /** [condition] is Kodi's own check for whether the action is possible */
+    enum class PowerAction(val condition: String?) {
+        QUIT(null),
+        SUSPEND("System.CanSuspend"),
+        REBOOT("System.CanReboot"),
+        SHUTDOWN("System.CanPowerDown"),
+    }
 
     // HostConnectionObserver callbacks
 
-    override fun onConnectionStatusNoResultsYet() = _state.update { it.copy(connection = ConnectionState.CONNECTING) }
-    override fun onConnectionStatusSuccess() = _state.update { it.copy(connection = ConnectionState.CONNECTED) }
-    override fun onConnectionStatusError(errorCode: Int, description: String?) =
+    override fun onConnectionStatusNoResultsYet() {}
+
+    override fun onConnectionStatusSuccess() {
+        _state.update { it.copy(connection = ConnectionState.CONNECTED) }
+        if (refreshOnConnect) {
+            refreshOnConnect = false
+            WatchedLibrary.requestRefresh(getApplication(), delayMillis = 500, newConnection = true)
+        }
+    }
+
+    override fun onConnectionStatusError(errorCode: Int, description: String?) {
+        refreshOnConnect = true
         _state.update { it.copy(connection = ConnectionState.ERROR, playback = PlaybackState.STOPPED) }
+    }
+
+    override fun onVideoLibraryChanged() = WatchedLibrary.requestRefresh(getApplication())
 
     override fun onApplicationVolumeChanged(volume: Int, muted: Boolean) =
         _state.update { it.copy(volume = volume, muted = muted) }
@@ -727,10 +876,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
 
     private fun setStopped() {
         ticker?.cancel()
+        clock = Clock(0, 0, 0.0)
+        // Kodi notes what was watched, and where it stopped, as playback ends
+        if (_state.value.isActive && _state.value.isVideo) WatchedLibrary.requestRefresh(getApplication(), delayMillis = 2000)
         if (SleepTimers.timer.value?.endOfItem == true) SleepTimers.cancel()
         _state.update {
             it.copy(playback = PlaybackState.STOPPED, playerId = -1, playlistId = -1, queuePosition = -1, title = "", subtitle = "", artUrl = null,
-                    fanartUrl = null, timeSeconds = 0, totalSeconds = 0, speed = 0)
+                    fanartUrl = null, timeSeconds = 0, totalSeconds = 0, speed = 0, tempo = 1.0)
         }
         updateQueue()
     }
@@ -743,6 +895,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         if (SleepTimers.timer.value?.endOfItem == true && sleepAfter != null && title != sleepAfter) {
             SleepTimers.stopPlayback(getApplication())
         }
+        val before = _state.value
+        val sameItem = before.isActive && before.title == title && before.subtitle == subtitle
+        if (before.isActive && !sameItem && before.isVideo) {
+            WatchedLibrary.requestRefresh(getApplication(), delayMillis = 2000)
+        }
+        val now = SystemClock.elapsedRealtime()
+        val position = properties.positionMillis(now)
+        val shown = clock.millisAt(now)
+        clock = Clock(if (sameItem && now < seekHeldUntil && abs(position - shown) > 2000) shown else position, now,
+                      properties.rate())
         _state.update {
             it.copy(
                 connection = ConnectionState.CONNECTED,
@@ -755,9 +917,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
                 subtitle = subtitle,
                 artUrl = hostInfo?.getImageUrl(art),
                 fanartUrl = hostInfo?.getImageUrl(item.fanart),
-                timeSeconds = properties.time?.toSeconds() ?: 0,
+                timeSeconds = (clock.millis / 1000).toInt(),
                 totalSeconds = properties.totaltime?.toSeconds() ?: 0,
                 speed = properties.speed,
+                tempo = properties.tempo,
                 canSeek = properties.canseek,
                 repeat = properties.repeat ?: PlayerType.Repeat.OFF,
                 shuffled = properties.shuffled,
@@ -772,16 +935,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         updateQueue()
     }
 
-    /** Advances the playback time locally between Kodi's notifications */
+    /** Runs the clock at the speed the state says, from where it is */
+    private fun setRate() {
+        val now = SystemClock.elapsedRealtime()
+        val s = _state.value
+        val rate = when {
+            s.playback != PlaybackState.PLAYING -> 0.0
+            s.speed == 1 -> s.tempo
+            else -> s.speed.toDouble()
+        }
+        clock = Clock(clock.millisAt(now), now, rate)
+        startTicker()
+    }
+
+    /** Advances the playback time between Kodi's reports, from the real time passed, so it can't drift */
     private fun startTicker() {
         ticker?.cancel()
         if (_state.value.playback != PlaybackState.PLAYING) return
         ticker = viewModelScope.launch {
             while (isActive) {
-                delay(1000)
+                delay(200)
+                val seconds = (clock.millisAt(SystemClock.elapsedRealtime()) / 1000).toInt()
                 _state.update {
-                    if (it.playback != PlaybackState.PLAYING || it.speed == 0) it
-                    else it.copy(timeSeconds = (it.timeSeconds + it.speed).coerceIn(0, maxOf(it.totalSeconds, 0)))
+                    val shown = seconds.coerceIn(0, if (it.totalSeconds > 0) it.totalSeconds else Int.MAX_VALUE)
+                    if (it.timeSeconds == shown) it else it.copy(timeSeconds = shown)
                 }
             }
         }

@@ -56,7 +56,7 @@ class Row(private val values: Map<String, String?>) {
     fun double(column: String): Double = values[column]?.toDoubleOrNull() ?: 0.0
 }
 
-private fun Cursor.toRows(): List<Row> = buildList {
+internal fun Cursor.toRows(): List<Row> = buildList {
     while (moveToNext()) {
         add(Row(columnNames.indices.associate { i ->
             columnNames[i] to (if (getType(i) == Cursor.FIELD_TYPE_NULL || getType(i) == Cursor.FIELD_TYPE_BLOB) null
@@ -178,5 +178,13 @@ fun Context.syncSingle(movieId: Int? = null, tvshowId: Int? = null) {
             .putExtra(LibrarySyncService.SYNC_TVSHOWID, tvshowId)
         else -> return
     }
-    startService(intent)
+    startSync(intent)
+}
+
+/** Starts the sync service, unless the app went to the background meanwhile, when Android refuses to */
+internal fun Context.startSync(intent: Intent) {
+    try {
+        startService(intent)
+    } catch (e: IllegalStateException) {
+    }
 }

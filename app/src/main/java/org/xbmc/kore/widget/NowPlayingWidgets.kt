@@ -15,6 +15,15 @@
  */
 package org.xbmc.kore.widget
 
+import org.xbmc.kore.service.MediaSessionService
+import org.xbmc.kore.jsonrpc.method.XBMC
+import org.xbmc.kore.data.KodiException
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.TimeoutCancellationException
+import androidx.glance.state.PreferencesGlanceStateDefinition
+import androidx.glance.appwidget.state.getAppWidgetState
+import androidx.datastore.preferences.core.Preferences
+import android.os.SystemClock
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
@@ -80,11 +89,11 @@ data class WidgetSnapshot(
     companion object {
         /** The playing item, timed from Kodi's elapsed and total seconds, rounded to the minute so it rarely changes */
         fun playing(hostName: String, title: String, subtitle: String, artUrl: String?, playing: Boolean,
-                    elapsedSeconds: Int, totalSeconds: Int): WidgetSnapshot {
+                    elapsedSeconds: Int, totalSeconds: Int, tempo: Double = 1.0): WidgetSnapshot {
             val left = if (totalSeconds > 0) (totalSeconds - elapsedSeconds).coerceAtLeast(0) else -1
             return WidgetSnapshot(
                 hostName = hostName, title = title, subtitle = subtitle, artUrl = artUrl, playing = playing,
-                endsAtMinute = if (left >= 0 && playing) (System.currentTimeMillis() / 1000 + left + 30) / 60 else 0,
+                endsAtMinute = if (left >= 0 && playing) (System.currentTimeMillis() / 1000 + (left / tempo).toLong() + 30) / 60 else 0,
                 minutesLeft = if (left >= 0) (left + 59) / 60 else -1)
         }
     }
@@ -102,7 +111,9 @@ internal val RESUME_TITLE = stringPreferencesKey("resume_title")
 internal val RESUME_SUBTITLE = stringPreferencesKey("resume_subtitle")
 internal val RESUME_MOVIE = intPreferencesKey("resume_movie")
 internal val RESUME_EPISODE = intPreferencesKey("resume_episode")
-internal val ART_VERSION = longPreferencesKey("art_version")
+/** Where the artwork is from, and the file it's kept in once loaded */
+internal val ART_URL = stringPreferencesKey("art_url")
+internal val ART_FILE = stringPreferencesKey("art_file")
 /** What a button is doing, such as "Skipping…"; the buttons rest meanwhile */
 internal val PENDING = stringPreferencesKey("pending")
 
@@ -112,13 +123,18 @@ internal val PENDING = stringPreferencesKey("pending")
  * after its buttons are pressed.
  */
 object NowPlayingWidgets {
-    private const val PREVIEW_VERSION = 4
-    private const val PREVIEW_VERSION_KEY = "widget_preview_version"
+    private const val PREVIEW_INSTALL_KEY = "widget_preview_install"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mutex = Mutex()
+    /** What the widgets show, or null when that's not known */
     private var last: WidgetSnapshot? = null
+    /** Whether the widgets show a button at work */
+    private var pendingShown = false
+    /** Whether what the widgets show was read back, after Android ended the app and started it again */
+    private var restored = false
     private var offer: ResumeOffer? = null
+    private var loadingArt: String? = null
     private var imageLoader: ImageLoader? = null
 
     private val itemFields = arrayOf(
@@ -130,9 +146,31 @@ object NowPlayingWidgets {
     /** Makes the next publish write every widget, as a newly placed one has nothing yet */
     internal fun forget() {
         last = null
+        restored = true
     }
 
-    internal fun artFile(context: Context) = File(context.filesDir, "widget/art.jpg")
+    private fun artDir(context: Context) = File(context.filesDir, "widget")
+    internal fun artFile(context: Context, name: String) = File(artDir(context), name)
+    /** One file for each image, so a widget never draws one item with another's artwork */
+    private fun artName(url: String) = "art-%08x.jpg".format(url.hashCode())
+
+    /** Reads back what the widgets show, once, in a new process */
+    private suspend fun restore(context: Context) {
+        if (restored) return
+        restored = true
+        val id = GlanceAppWidgetManager(context).getGlanceIds(NowPlayingWidget::class.java).firstOrNull() ?: return
+        val prefs: Preferences = getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
+        val host = prefs[HOST] ?: return
+        val art = prefs[ART_URL]?.takeIf { it.isNotEmpty() }
+        val resume = prefs[RESUME_TITLE]?.takeIf { it.isNotEmpty() }?.let {
+            ResumeOffer(it, prefs[RESUME_SUBTITLE] ?: "", art, prefs[RESUME_MOVIE] ?: -1, prefs[RESUME_EPISODE] ?: -1)
+        }
+        offer = resume
+        pendingShown = prefs[PENDING] != null
+        last = WidgetSnapshot(prefs[CONFIGURED] ?: true, host, prefs[REACHABLE] ?: true, prefs[TITLE] ?: "",
+                              prefs[SUBTITLE] ?: "", art, prefs[PLAYING] ?: false, prefs[ENDS_AT_MINUTE] ?: 0,
+                              prefs[MINUTES_LEFT] ?: -1, resume)
+    }
 
     private suspend fun write(context: Context, change: (MutablePreferences) -> Unit) {
         GlanceAppWidgetManager(context).getGlanceIds(NowPlayingWidget::class.java).forEach { id ->
@@ -149,69 +187,112 @@ object NowPlayingWidgets {
      * at once; new artwork follows when it has loaded, with a placeholder of the same size meanwhile, so nothing moves.
      * When nothing plays, the widget offers what was last left unfinished.
      */
-    suspend fun publish(context: Context, incoming: WidgetSnapshot) {
+    suspend fun publish(context: Context, incoming: WidgetSnapshot, waitForArt: Boolean = false) {
         val app = context.applicationContext
         if (!hasWidgets(app)) return
         val idle = !incoming.active && incoming.configured && incoming.reachable
-        // Keep the offer already found, so an idle update from the app doesn't drop it
-        val snapshot = if (idle && incoming.resume == null) incoming.copy(resume = offer, artUrl = offer?.artUrl)
-                       else incoming
-        val (artChanged, becameIdle) = mutex.withLock {
-            if (snapshot == last) return
+        val (snapshot, becameIdle) = mutex.withLock {
+            restore(app)
             val previous = last
-            val artChanged = previous == null || snapshot.artUrl != previous.artUrl
-            last = snapshot
-            write(app) { prefs ->
-                prefs[CONFIGURED] = snapshot.configured
-                prefs[HOST] = snapshot.hostName
-                prefs[REACHABLE] = snapshot.reachable
-                prefs[TITLE] = snapshot.title
-                prefs[SUBTITLE] = snapshot.subtitle
-                prefs[PLAYING] = snapshot.playing
-                prefs[ENDS_AT_MINUTE] = snapshot.endsAtMinute
-                prefs[MINUTES_LEFT] = snapshot.minutesLeft
-                val resume = snapshot.resume
-                prefs[RESUME_TITLE] = resume?.title ?: ""
-                prefs[RESUME_SUBTITLE] = resume?.subtitle ?: ""
-                prefs[RESUME_MOVIE] = resume?.movieId ?: -1
-                prefs[RESUME_EPISODE] = resume?.episodeId ?: -1
-                prefs.remove(PENDING)
-                if (artChanged) prefs[ART_VERSION] = 0L
+            if (previous != null && previous.hostName != incoming.hostName) offer = null
+            // Keep the offer already found, so an idle update from the app doesn't drop it
+            val snapshot = if (idle && incoming.resume == null) incoming.copy(resume = offer, artUrl = offer?.artUrl)
+                           else incoming
+            if (snapshot != previous || pendingShown) {
+                val art = snapshot.artUrl?.let(::artName)?.takeIf { artFile(app, it).exists() }
+                last = snapshot
+                pendingShown = false
+                write(app) { prefs ->
+                    prefs[CONFIGURED] = snapshot.configured
+                    prefs[HOST] = snapshot.hostName
+                    prefs[REACHABLE] = snapshot.reachable
+                    prefs[TITLE] = snapshot.title
+                    prefs[SUBTITLE] = snapshot.subtitle
+                    prefs[PLAYING] = snapshot.playing
+                    prefs[ENDS_AT_MINUTE] = snapshot.endsAtMinute
+                    prefs[MINUTES_LEFT] = snapshot.minutesLeft
+                    val resume = snapshot.resume
+                    prefs[RESUME_TITLE] = resume?.title ?: ""
+                    prefs[RESUME_SUBTITLE] = resume?.subtitle ?: ""
+                    prefs[RESUME_MOVIE] = resume?.movieId ?: -1
+                    prefs[RESUME_EPISODE] = resume?.episodeId ?: -1
+                    prefs[ART_URL] = snapshot.artUrl ?: ""
+                    prefs[ART_FILE] = art ?: ""
+                    prefs.remove(PENDING)
+                }
             }
             val wasIdle = previous != null && !previous.active && previous.configured && previous.reachable
-            artChanged to (idle && !wasIdle)
+            snapshot to (idle && !wasIdle)
         }
-        if (becameIdle) scope.launch { findOffer(app) }
-        if (!artChanged || snapshot.artUrl == null) return
+        if (becameIdle) scope.launch {
+            // Kodi notes where playback stopped a moment after it does
+            delay(2000)
+            findOffer(app)
+        }
+        val url = snapshot.artUrl ?: return
+        // From a button Android may end the app as soon as this returns; otherwise the next change shouldn't wait
+        if (waitForArt) showArt(app, url) else scope.launch { showArt(app, url) }
+    }
+
+    /** Loads artwork the widgets don't have yet. If it can't be, the next publish tries again */
+    private suspend fun showArt(context: Context, url: String) {
+        val file = artFile(context, artName(url))
+        if (file.exists() || loadingArt == url) return
+        loadingArt = url
         // Outside the lock, so a newer item isn't held up by this one's artwork
-        val bitmap = loadBitmap(app, snapshot.artUrl) ?: return
+        val bitmap = try {
+            loadBitmap(context, url)
+        } finally {
+            if (loadingArt == url) loadingArt = null
+        } ?: return
         mutex.withLock {
-            if (last?.artUrl != snapshot.artUrl) return
+            if (last?.artUrl != url) return
             withContext(Dispatchers.IO) {
-                val file = artFile(app)
-                file.parentFile?.mkdirs()
+                artDir(context).mkdirs()
+                artDir(context).listFiles()?.forEach { it.delete() }
                 file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
             }
-            write(app) { prefs -> prefs[ART_VERSION] = System.currentTimeMillis() }
+            write(context) { prefs -> prefs[ART_FILE] = file.name }
         }
+    }
+
+    /** Looks for something to offer again, if nothing plays */
+    fun refreshOffer(context: Context) {
+        val app = context.applicationContext
+        val current = last ?: return
+        if (!current.active && current.configured && current.reachable) scope.launch { findOffer(app) }
     }
 
     /** Looks for the most recent unfinished movie or episode, to offer while nothing plays */
     private suspend fun findOffer(context: Context) {
+        if (!hasWidgets(context)) return
         val found = try {
             withTimeout(8000) { loadInProgress(HostManager.getInstance(context)).firstOrNull() }
         } catch (_: Exception) {
             return
         }
-        val newOffer = found?.let { ResumeOffer(it.title, it.subtitle, it.artUrl, it.movieId, it.episodeId) }
+        val newOffer = found?.let {
+            val left = if (it.secondsLeft >= 60) context.getString(R.string.widget_minutes_left, it.secondsLeft / 60) else null
+            ResumeOffer(it.title, listOfNotNull(it.subtitle.takeIf(String::isNotEmpty), left).joinToString(" · "),
+                        it.artUrl, it.movieId, it.episodeId)
+        }
         if (newOffer == offer) return
         offer = newOffer
         val current = last ?: return
         if (!current.active && current.reachable) publish(context, current.copy(resume = newOffer, artUrl = newOffer?.artUrl))
     }
 
-    private suspend fun setPending(context: Context, text: String?) {
+    private suspend fun setPending(context: Context, text: String?) = mutex.withLock {
+        pendingShown = text != null
         write(context) { prefs -> if (text == null) prefs.remove(PENDING) else prefs[PENDING] = text }
+    }
+
+    /** For the media session service: the media center can't be reached, or was shut down */
+    @JvmStatic
+    fun publishUnreachable(context: Context) {
+        val app = context.applicationContext
+        val host = HostManager.getInstance(app).hostInfo ?: return
+        scope.launch { publish(app, WidgetSnapshot(hostName = host.name, reachable = false)) }
     }
 
     /** For the media session service: shows the playing [item], or nothing playing when it's null */
@@ -229,18 +310,22 @@ object NowPlayingWidgets {
         scope.launch { fetchAndPublish(app) }
     }
 
-    /** Gives the widget picker a picture of the widget (Android 15 and later), once per version of its look */
+    /**
+     * Gives the widget picker a picture of the widget (Android 15 and later). The system drops it when the app is
+     * updated, so it's sent once per install
+     */
     @JvmStatic
     fun updatePickerPreview(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
         val app = context.applicationContext
         val prefs = PreferenceManager.getDefaultSharedPreferences(app)
-        if (prefs.getInt(PREVIEW_VERSION_KEY, 0) == PREVIEW_VERSION) return
+        val installed = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+        if (prefs.getLong(PREVIEW_INSTALL_KEY, 0L) == installed) return
         scope.launch {
             try {
                 val result = GlanceAppWidgetManager(app).setWidgetPreviews(NowPlayingWidgetReceiver::class)
                 if (result == GlanceAppWidgetManager.SET_WIDGET_PREVIEWS_RESULT_SUCCESS) {
-                    prefs.edit().putInt(PREVIEW_VERSION_KEY, PREVIEW_VERSION).apply()
+                    prefs.edit().putLong(PREVIEW_INSTALL_KEY, installed).apply()
                 }
             } catch (_: Exception) {
             }
@@ -256,14 +341,27 @@ object NowPlayingWidgets {
         val art = item.fanart?.takeIf { it.isNotBlank() } ?: description.art
         return WidgetSnapshot.playing(host.name, description.title, description.subtitle,
                                       host.getImageUrl(art), playing,
-                                      properties?.time?.toSeconds() ?: 0, properties?.totaltime?.toSeconds() ?: 0)
+                                      ((properties?.positionMillis(SystemClock.elapsedRealtime()) ?: 0) / 1000).toInt(),
+                                      properties?.totaltime?.toSeconds() ?: 0, properties?.tempo ?: 1.0)
+    }
+
+    /**
+     * Starts the media session service, which follows what plays from here on. Without it, a movie resumed from the
+     * widget and then paused on the TV would show as playing. Android allows it after a press on the widget, and may
+     * refuse it otherwise, in which case the next press or the app starts it.
+     */
+    private fun watch(context: Context) {
+        try {
+            MediaSessionService.startIfNotRunning(context)
+        } catch (_: IllegalStateException) {
+        }
     }
 
     private suspend fun fetchAndPublish(context: Context) {
         val hostManager = HostManager.getInstance(context)
         val host = hostManager.hostInfo ?: return publish(context, WidgetSnapshot(configured = false))
         val snapshot = try {
-            withTimeout(6000) {
+            withTimeout(4000) {
                 val connection = hostManager.connection
                 val player = Player.GetActivePlayers().await(connection).firstOrNull()
                 if (player == null) {
@@ -272,6 +370,10 @@ object NowPlayingWidgets {
                     val properties = Player.GetProperties(player.playerid, PlayerType.PropertyName.SPEED,
                                                           PlayerType.PropertyName.TIME,
                                                           PlayerType.PropertyName.TOTALTIME).await(connection)
+                    if (player.type == PlayerType.GetActivePlayersReturnType.VIDEO && properties.speed == 1) {
+                        properties.tempo = XBMC.parseTempo(
+                            XBMC.GetInfoLabels(XBMC.PLAYER_PLAY_SPEED).await(connection)[XBMC.PLAYER_PLAY_SPEED])
+                    }
                     val item = Player.GetItem(player.playerid, *itemFields).await(connection)
                     snapshotOf(context, item, properties, properties.speed != 0)
                 }
@@ -279,7 +381,8 @@ object NowPlayingWidgets {
         } catch (e: Exception) {
             WidgetSnapshot(hostName = host.name, reachable = false)
         }
-        publish(context, snapshot)
+        if (snapshot.active) watch(context)
+        publish(context, snapshot, waitForArt = true)
     }
 
     /** Checks the media center again, from a widget that couldn't reach it */
@@ -293,22 +396,41 @@ object NowPlayingWidgets {
 
     /**
      * Sends a player command from a widget button, then shows the result. [pending] says what's happening until the
-     * media center answers, and keeps the buttons from being pressed twice meanwhile.
+     * media center answers, and keeps the buttons from being pressed twice meanwhile. With [untilItemChanges], waits
+     * for another item to play: Kodi says yes to a skip well before it's done. Android gives all of it 10 seconds.
      */
     internal suspend fun control(context: Context, pending: String? = null,
                                  optimistic: ((WidgetSnapshot) -> WidgetSnapshot)? = null,
-                                 settle: Long = 500, command: (Int) -> ApiMethod<*>) {
+                                 untilItemChanges: Boolean = false, command: (Int, WidgetSnapshot?) -> ApiMethod<*>) {
         val app = context.applicationContext
         val connection = HostManager.getInstance(app).connection
+        mutex.withLock { restore(app) }
+        val before = last
         if (pending != null) setPending(app, pending)
-        last?.let { current -> optimistic?.let { publish(app, it(current)) } }
-        try {
-            withTimeout(6000) {
-                val player = Player.GetActivePlayers().await(connection).firstOrNull() ?: return@withTimeout
-                command(player.playerid).await(connection)
+        if (before != null && optimistic != null) publish(app, optimistic(before))
+        val sent = try {
+            withTimeout(3000) {
+                val player = Player.GetActivePlayers().await(connection).firstOrNull() ?: return@withTimeout false
+                command(player.playerid, before).await(connection)
+                true
             }
-            delay(settle)
-        } catch (_: Exception) {
+        } catch (_: KodiException) {
+            false
+        } catch (_: TimeoutCancellationException) {
+            false
+        }
+        if (sent) delay(300)
+        if (sent && untilItemChanges && before != null) {
+            withTimeoutOrNull(3500) {
+                while (true) {
+                    val player = Player.GetActivePlayers().await(connection).firstOrNull()
+                    if (player != null) {
+                        val item = describe(Player.GetItem(player.playerid, *itemFields).await(connection))
+                        if (item.title.isNotEmpty() && (item.title != before.title || item.subtitle != before.subtitle)) break
+                    }
+                    delay(500)
+                }
+            }
         }
         fetchAndPublish(app)
         // Skipping past the last item leaves the same one playing, which publishes nothing
@@ -323,9 +445,15 @@ object NowPlayingWidgets {
         }
         setPending(app, app.getString(R.string.widget_starting))
         try {
-            withTimeout(6000) { Player.Open(item, true).await(HostManager.getInstance(app).connection) }
-            delay(1200)
-        } catch (_: Exception) {
+            val connection = HostManager.getInstance(app).connection
+            withTimeout(4000) { Player.Open(item, true).await(connection) }
+            // It takes Kodi a moment to start
+            withTimeoutOrNull(3500) {
+                while (Player.GetActivePlayers().await(connection).isEmpty()) delay(500)
+                delay(500)
+            }
+        } catch (_: KodiException) {
+        } catch (_: TimeoutCancellationException) {
         }
         fetchAndPublish(app)
         setPending(app, null)
@@ -341,22 +469,23 @@ object NowPlayingWidgets {
 
 class PlayPauseAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) =
-        NowPlayingWidgets.control(context, optimistic = { it.copy(playing = !it.playing) }, settle = 300) {
-            Player.PlayPause(it)
+        // What the button showed is what happens, even if the TV was paused or started meanwhile
+        NowPlayingWidgets.control(context, optimistic = { it.copy(playing = !it.playing) }) { player, shown ->
+            if (shown == null) Player.PlayPause(player) else Player.PlayPause(player, !shown.playing)
         }
 }
 
 class NextAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) =
-        NowPlayingWidgets.control(context, pending = context.getString(R.string.widget_skipping)) {
-            Player.GoTo(it, Player.GoTo.NEXT)
+        NowPlayingWidgets.control(context, pending = context.getString(R.string.widget_skipping), untilItemChanges = true) { player, _ ->
+            Player.GoTo(player, Player.GoTo.NEXT)
         }
 }
 
 class PreviousAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) =
-        NowPlayingWidgets.control(context, pending = context.getString(R.string.widget_going_back)) {
-            Player.GoTo(it, Player.GoTo.PREVIOUS)
+        NowPlayingWidgets.control(context, pending = context.getString(R.string.widget_going_back), untilItemChanges = true) { player, _ ->
+            Player.GoTo(player, Player.GoTo.PREVIOUS)
         }
 }
 

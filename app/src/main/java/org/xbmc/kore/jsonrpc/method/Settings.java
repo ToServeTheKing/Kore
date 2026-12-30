@@ -345,6 +345,8 @@ public class Settings {
 //    general.addonbrokenfilter
 
     public final static String PVRMANAGER_ENABLED = "pvrmanager.enabled";
+    /** Sync playback to display. Playing faster or slower needs it */
+    public final static String VIDEOPLAYER_USEDISPLAYASCLOCK = "videoplayer.usedisplayasclock";
 
 
     /**
@@ -375,6 +377,29 @@ public class Settings {
         @Override
         public JsonNode resultFromJson(ObjectNode jsonObject) throws ApiException {
             return jsonObject.get(RESULT_NODE).get("value");
+        }
+    }
+
+    /**
+     * Changes the value of a setting, returning whether it was changed
+     */
+    public static final class SetSettingValue extends ApiMethod<Boolean> {
+        public final static String METHOD_NAME = "Settings.SetSettingValue";
+
+        public SetSettingValue(String setting, boolean value) {
+            super();
+            addParameterToRequest("setting", setting);
+            addParameterToRequest("value", value);
+        }
+
+        @Override
+        public String getMethodName() {
+            return METHOD_NAME;
+        }
+
+        @Override
+        public Boolean resultFromJson(ObjectNode jsonObject) throws ApiException {
+            return jsonObject.get(RESULT_NODE).asBoolean();
         }
     }
 

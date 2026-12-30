@@ -18,6 +18,8 @@ import android.media.AudioManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Message;
+import android.os.SystemClock;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
@@ -32,6 +34,8 @@ import androidx.preference.PreferenceManager;
 
 import com.squareup.picasso.Picasso;
 import com.squareup.picasso.Target;
+
+import java.util.Objects;
 
 import org.xbmc.kore.R;
 import org.xbmc.kore.Settings;
@@ -55,8 +59,8 @@ import org.xbmc.kore.widget.NowPlayingWidgets;
  *
  * It should be started as soon as playback is detected (typically by an activity that receives callbacks
  * from {@link HostConnectionObserver}).
- * The service keeps running in the foreground while something is playing, and stops itself as soon as playback
- * stops or a connection error is detected.
+ * The service keeps running in the foreground while something is playing, and stops itself a moment after playback
+ * stops, or when the media center can't be reached for a while.
  *
  * A {@link HostConnectionObserver} singleton is used to keep track of Kodi's
  * state. This singleton should be the same as used in the app's activities
@@ -90,45 +94,50 @@ public class MediaSessionService extends Service
     private final MediaSessionCompat.Callback mediaSessionController = new MediaSessionCompat.Callback() {
         @Override
         public void onPlay() {
-            new Player.PlayPause(currentPlayerId).execute(hostConnection, null, null);
+            new Player.PlayPause(currentPlayerId, true).execute(connection(), null, null);
         }
 
         @Override
         public void onPause() {
-            new Player.PlayPause(currentPlayerId).execute(hostConnection, null, null);
+            new Player.PlayPause(currentPlayerId, false).execute(connection(), null, null);
         }
 
         @Override
         public void onSkipToNext() {
-            new Player.GoTo(currentPlayerId, Player.GoTo.NEXT).execute(hostConnection, null, null);
+            new Player.GoTo(currentPlayerId, Player.GoTo.NEXT).execute(connection(), null, null);
         }
 
         @Override
         public void onSkipToPrevious() {
-            new Player.GoTo(currentPlayerId, Player.GoTo.PREVIOUS).execute(hostConnection, null, null);
+            new Player.GoTo(currentPlayerId, Player.GoTo.PREVIOUS).execute(connection(), null, null);
         }
 
         @Override
         public void onFastForward() {
-            new Player.Seek(currentPlayerId, Player.Seek.FORWARD).execute(hostConnection, null, null);
+            new Player.Seek(currentPlayerId, Player.Seek.FORWARD).execute(connection(), null, null);
         }
 
         @Override
         public void onRewind() {
-            new Player.Seek(currentPlayerId, Player.Seek.BACKWARD).execute(hostConnection, null, null);
+            new Player.Seek(currentPlayerId, Player.Seek.BACKWARD).execute(connection(), null, null);
         }
 
         @Override
         public void onStop() {
-            new Player.Stop(currentPlayerId).execute(hostConnection, null, null);
+            new Player.Stop(currentPlayerId).execute(connection(), null, null);
         }
 
         @Override
         public void onSeekTo(long pos) {
             new Player.Seek(currentPlayerId, new PlayerType.PositionTime((int) (pos / 1000)))
-                    .execute(hostConnection, null, null);
+                    .execute(connection(), null, null);
         }
     };
+
+    /** The connection to the current media center, which may have been switched since this started */
+    private HostConnection connection() {
+        return HostManager.getInstance(this).getConnection();
+    }
 
     @Override
     public void onCreate() {
@@ -202,10 +211,19 @@ public class MediaSessionService extends Service
         }
 
         // Request foreground and show default notification, will update later
-        if (Utils.isUpsideDownCakeOrLater()) {
-            startForeground(NOTIFICATION_ID, nothingPlayingNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIFICATION_ID, nothingPlayingNotification);
+        try {
+            if (Utils.isUpsideDownCakeOrLater()) {
+                startForeground(NOTIFICATION_ID, nothingPlayingNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, nothingPlayingNotification);
+            }
+        } catch (IllegalStateException e) {
+            // Android ended the app in the background and restarted this service, but doesn't let it back in the
+            // foreground. Leave the widget with what's true now; the app or a press on the widget starts this again
+            LogUtils.LOGD(TAG, "Not allowed in the foreground, stopping: " + e.getMessage());
+            NowPlayingWidgets.refresh(this);
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
         HostConnectionObserver connectionObserver = HostManager.getInstance(this).getHostConnectionObserver();
@@ -243,6 +261,8 @@ public class MediaSessionService extends Service
     public void onDestroy() {
         // Gracefully stop
         isRunning = false;
+        stopHandler.removeCallbacksAndMessages(null);
+        cancelArtwork();
         mediaSession.release();
         if (hostConnectionObserver != null) {
             unregisterObservers();
@@ -277,6 +297,7 @@ public class MediaSessionService extends Service
     public void onPlayerPlay(PlayerType.GetActivePlayersReturnType getActivePlayerResult,
                              PlayerType.PropertyValue getPropertiesResult,
                              ListType.ItemsAll getItemResult) {
+        stopHandler.removeCallbacksAndMessages(null);
         NowPlayingWidgets.publishItem(this, getItemResult, getPropertiesResult, true);
         notifyPlaying(getActivePlayerResult, getPropertiesResult, getItemResult);
         if (callStateListener != null) {
@@ -288,6 +309,7 @@ public class MediaSessionService extends Service
     public void onPlayerPause(PlayerType.GetActivePlayersReturnType getActivePlayerResult,
                               PlayerType.PropertyValue getPropertiesResult,
                               ListType.ItemsAll getItemResult) {
+        stopHandler.removeCallbacksAndMessages(null);
         NowPlayingWidgets.publishItem(this, getItemResult, getPropertiesResult, false);
         notifyPlaying(getActivePlayerResult, getPropertiesResult, getItemResult);
         if (callStateListener != null) {
@@ -295,17 +317,16 @@ public class MediaSessionService extends Service
         }
     }
 
+    private static final long STOP_DELAY = 15000, CONNECTION_ERROR_DELAY = 120000;
     private final Handler stopHandler = new Handler(Looper.myLooper());
     @Override
     public void onPlayerStop() {
         NowPlayingWidgets.publishItem(this, null, null, false);
         notifyNothingPlaying();
 
-        // Stop service if nothing starts in a couple of seconds
-        stopHandler.postDelayed(() -> {
-            if (!mediaSession.isActive())
-                stop("Player stopped");
-        }, 5000);
+        // Stop the service if nothing starts soon. Long enough to pick the next thing to watch, and for the widget
+        // to find what to offer meanwhile
+        stopLater("Player stopped", STOP_DELAY);
     }
 
     @Override
@@ -315,12 +336,22 @@ public class MediaSessionService extends Service
 
     @Override
     public void onPlayerConnectionError(int errorCode, String description) {
-        stop("Connection Error: " + description);
+        NowPlayingWidgets.publishUnreachable(this);
+        notifyNothingPlaying();
+        // A phone loses its Wi-Fi for a moment all the time. Stopping right away would leave the widget and the
+        // notification without updates until the app is opened again
+        if (!stopHandler.hasMessages(0)) stopLater("Connection Error: " + description, CONNECTION_ERROR_DELAY);
     }
 
     @Override
     public void onSystemQuit() {
+        NowPlayingWidgets.publishUnreachable(this);
         stop("System quit");
+    }
+
+    private void stopLater(String reason, long delay) {
+        stopHandler.removeCallbacksAndMessages(null);
+        stopHandler.sendMessageDelayed(Message.obtain(stopHandler, () -> stop(reason)), delay);
     }
 
     // Ignore
@@ -358,6 +389,8 @@ public class MediaSessionService extends Service
         mediaSession.setActive(false);
         // Stop service
         LogUtils.LOGD(TAG, "Stopping media session service. Reason: " + reason);
+        stopHandler.removeCallbacksAndMessages(null);
+        notificationShown = null;
         if (hostConnectionObserver != null) {
             unregisterObservers();
         }
@@ -367,7 +400,12 @@ public class MediaSessionService extends Service
     }
 
     // Picasso target that will be used to load images
-    private static Target picassoTarget = null;
+    private Target picassoTarget = null;
+    // The artwork of what's playing, null while it loads, and where it's from
+    private Bitmap artwork = null;
+    private String artworkUrl = null;
+    // The notification of what's playing, null when nothing is
+    private NotificationCompat.Builder notificationShown = null;
 
     /**
      * Creates and updates the notification shown, when something is playing
@@ -424,9 +462,12 @@ public class MediaSessionService extends Service
 
         currentPlayerId = getActivePlayerResult.playerid;
 
-        stateBuilder.setState(getPropertiesResult.speed == 1 ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
-                              getPropertiesResult.time.toMiliseconds(),
-                              getPropertiesResult.speed);
+        // With the time the position is from, so Android runs it on from there
+        final long now = SystemClock.elapsedRealtime();
+        final boolean isPlaying = getPropertiesResult.speed != 0;
+        stateBuilder.setState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
+                              getPropertiesResult.positionMillis(now),
+                              (float) getPropertiesResult.rate(), now);
         mediaSession.setPlaybackState(stateBuilder.build());
 
         metadataBuilder
@@ -441,7 +482,7 @@ public class MediaSessionService extends Service
                 .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, getPropertiesResult.totaltime.toMiliseconds())
                 .putString(MediaMetadataCompat.METADATA_KEY_ART_URI, poster);
 
-        playPauseIcon = (getPropertiesResult.speed == 1) ? R.drawable.ic_round_pause_24 : R.drawable.ic_round_play_arrow_24;
+        playPauseIcon = isPlaying ? R.drawable.ic_round_pause_24 : R.drawable.ic_round_play_arrow_24;
 
         // See explanation of the creating/handling of this Pending Intents in onStartCommand
         PendingIntent skippreviousPI = MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS),
@@ -463,73 +504,83 @@ public class MediaSessionService extends Service
                 .setContentText(underTitle)
                 .addAction(R.drawable.ic_round_skip_previous_24, this.getString(R.string.previous), skippreviousPI)
                 .addAction(R.drawable.ic_round_fast_rewind_24, this.getString(R.string.rewind), rewindPI)
-                .addAction(playPauseIcon, this.getString(R.string.play), playPausePI)
+                .addAction(playPauseIcon, this.getString(isPlaying ? R.string.pause : R.string.play), playPausePI)
                 .addAction(R.drawable.ic_round_fast_forward_24, this.getString(R.string.fast_forward), fastforwardPI)
                 .addAction(R.drawable.ic_round_skip_next_24, this.getString(R.string.next), skipnextPI)
                 .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
                                   .setMediaSession(mediaSession.getSessionToken())
                                   .setShowActionsInCompactView(actionsInCompactView));
 
-        // This is a convoluted way of loading the image and showing the notification, but it's what works with Picasso
-        // and is efficient. Here's what's going on:
-        //
-        // 1. The image is loaded asynchronously into a Target, and only after it is loaded is the notification shown.
-        // Using targets is a lot more efficient than letting Picasso load it directly into the notification imageview,
-        // which causes a lot of flickering
-        //
-        // 2. The target needs to be static, because Picasso only keeps a weak reference to it, so we need to keep a
-        // strong reference and reset it to null when we're done. We also need to check if it is not null in case a
-        // previous request hasn't finished yet.
-        //
-        // 3. We can only show the notification after the bitmap is loaded into the target, so it is done in the
-        // callback
-        //
-        // 4. We specifically resize the image to the same dimensions used in the remote, so that Picasso reuses it in
-        // the remote and here from the cache
+        // Resized to the same dimensions used in the remote, so that Picasso reuses it from the cache
         Resources resources = this.getResources();
         final int posterWidth = resources.getDimensionPixelOffset(R.dimen.info_poster_width);
         final int posterHeight = Utils.isROrLater() || isSong ? posterWidth : resources.getDimensionPixelOffset(R.dimen.info_poster_height);
-        if (picassoTarget == null ) {
-            picassoTarget = new Target() {
-                @Override
-                public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
-                    showNotification(bitmap);
-                }
 
-                @Override
-                public void onBitmapFailed(Exception e, Drawable errorDrawable) {
-                    CharacterDrawable avatarDrawable = UIUtils.getCharacterAvatar(MediaSessionService.this, title);
-                    showNotification(Utils.drawableToBitmap(avatarDrawable, posterWidth, posterHeight));
-                }
-
-                @Override
-                public void onPrepareLoad(Drawable placeHolderDrawable) { }
-
-                private void showNotification(Bitmap bitmap) {
-                    metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bitmap);
-                    mediaSession.setMetadata(metadataBuilder.build());
-                    mediaSession.setActive(true);
-
-                    notificationBuilder.setLargeIcon(bitmap);
-                    notificationManager.notify(NOTIFICATION_ID, notificationBuilder.build());
-                    picassoTarget = null;
-                }
-            };
-
-            // Load the image
-            HostManager hostManager = HostManager.getInstance(this);
-            hostManager.getPicasso()
-                       .load(hostManager.getHostInfo().getImageUrl(poster))
-                       .resize(posterWidth, posterHeight)
-                       .centerCrop(Gravity.CENTER)
-                       .into(picassoTarget);
+        final HostManager hostManager = HostManager.getInstance(this);
+        final String imageUrl = hostManager.getHostInfo().getImageUrl(poster);
+        final boolean sameArtwork = Objects.equals(imageUrl, artworkUrl);
+        if (!sameArtwork) {
+            cancelArtwork();
+            artworkUrl = imageUrl;
         }
+        // The text and the buttons show right away, whether or not the artwork is there yet
+        notificationShown = notificationBuilder;
+        showNotification();
+        if (sameArtwork) return;
+
+        // Picasso only keeps a weak reference to the target, so it needs a strong one while it's loading
+        picassoTarget = new Target() {
+            @Override
+            public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
+                artwork = bitmap;
+                picassoTarget = null;
+                showNotification();
+            }
+
+            @Override
+            public void onBitmapFailed(Exception e, Drawable errorDrawable) {
+                CharacterDrawable avatarDrawable = UIUtils.getCharacterAvatar(MediaSessionService.this, title);
+                artwork = Utils.drawableToBitmap(avatarDrawable, posterWidth, posterHeight);
+                // So that the next update tries again
+                artworkUrl = null;
+                picassoTarget = null;
+                showNotification();
+            }
+
+            @Override
+            public void onPrepareLoad(Drawable placeHolderDrawable) { }
+        };
+        hostManager.getPicasso()
+                   .load(imageUrl)
+                   .resize(posterWidth, posterHeight)
+                   .centerCrop(Gravity.CENTER)
+                   .into(picassoTarget);
+    }
+
+    /** Shows what's playing with the artwork there is */
+    private void showNotification() {
+        // The artwork may arrive after playback stopped
+        if (notificationShown == null) return;
+        metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artwork);
+        mediaSession.setMetadata(metadataBuilder.build());
+        mediaSession.setActive(true);
+        notificationShown.setLargeIcon(artwork);
+        notificationManager.notify(NOTIFICATION_ID, notificationShown.build());
+    }
+
+    private void cancelArtwork() {
+        if (picassoTarget != null) HostManager.getInstance(this).getPicasso().cancelRequest(picassoTarget);
+        picassoTarget = null;
+        artwork = null;
+        artworkUrl = null;
     }
 
     /**
      * Show the nothing playing notification
      */
     private void notifyNothingPlaying() {
+        notificationShown = null;
+        cancelArtwork();
         mediaSession.setActive(false);
         stateBuilder.setState(PlaybackStateCompat.STATE_STOPPED, 0 ,1);
         mediaSession.setPlaybackState(stateBuilder.build());

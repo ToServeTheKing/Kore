@@ -133,6 +133,17 @@ public class Player {
             addParameterToRequest("play", "toggle");
         }
 
+        /**
+         * Plays or pauses, whichever the state is, so a late or repeated call can't do the opposite
+         * @param playerId Player id
+         * @param play Whether to play, or else pause
+         */
+        public PlayPause(int playerId, boolean play) {
+            super();
+            addParameterToRequest("playerid", playerId);
+            addParameterToRequest("play", play);
+        }
+
         @Override
         public String getMethodName() { return METHOD_NAME; }
 
@@ -165,6 +176,32 @@ public class Player {
         @Override
         public Integer resultFromJson(ObjectNode jsonObject) throws ApiException {
             return JsonUtils.intFromJsonNode(jsonObject.get(RESULT_NODE), "speed");
+        }
+    }
+
+    /**
+     * Sets how fast a video plays, with its sound. Kodi takes 0.8 to 1.5, and only when its videos are in sync with
+     * the display (see {@link XBMC#PLAYER_TEMPO_ENABLED}). Each new item starts at 1 again
+     */
+    public static final class SetTempo extends ApiMethod<Double> {
+        public final static String METHOD_NAME = "Player.SetTempo";
+
+        /**
+         * @param playerId Player id
+         * @param tempo Tempo, 1 being normal
+         */
+        public SetTempo(int playerId, double tempo) {
+            super();
+            addParameterToRequest("playerid", playerId);
+            addParameterToRequest("tempo", Double.valueOf(tempo));
+        }
+
+        @Override
+        public String getMethodName() { return METHOD_NAME; }
+
+        @Override
+        public Double resultFromJson(ObjectNode jsonObject) throws ApiException {
+            return JsonUtils.doubleFromJsonNode(jsonObject.get(RESULT_NODE), "tempo", 1);
         }
     }
 

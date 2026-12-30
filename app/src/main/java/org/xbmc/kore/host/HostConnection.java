@@ -34,6 +34,7 @@ import org.xbmc.kore.jsonrpc.notification.Input;
 import org.xbmc.kore.jsonrpc.notification.Player;
 import org.xbmc.kore.jsonrpc.notification.Playlist;
 import org.xbmc.kore.jsonrpc.notification.System;
+import org.xbmc.kore.jsonrpc.notification.VideoLibrary;
 import org.xbmc.kore.utils.LogUtils;
 
 import java.io.BufferedWriter;
@@ -43,7 +44,12 @@ import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.ProtocolException;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -120,6 +126,14 @@ public class HostConnection {
     }
 
     /**
+     * Interface that an observer must implement to be notified of changes to the video library, such as an item
+     * being watched, added or removed
+     */
+    public interface LibraryNotificationsObserver {
+        void onVideoLibraryChanged();
+    }
+
+    /**
      * Host to connect too
      */
     private final HostInfo hostInfo;
@@ -136,7 +150,7 @@ public class HostConnection {
     /**
      * Socket used to communicate through TCP
      */
-    private Socket socket = null;
+    private volatile Socket socket = null;
 
     /**
      * Listener thread that will be listening on the TCP socket
@@ -152,27 +166,32 @@ public class HostConnection {
     /**
      * The observers that will be notified of player notifications
      */
-    private final HashMap<PlayerNotificationsObserver, Handler> playerNotificationsObservers = new HashMap<>();
+    private final Map<PlayerNotificationsObserver, Handler> playerNotificationsObservers = new ConcurrentHashMap<>();
 
     /**
      * The observers that will be notified of system notifications
      */
-    private final HashMap<SystemNotificationsObserver, Handler> systemNotificationsObservers = new HashMap<>();
+    private final Map<SystemNotificationsObserver, Handler> systemNotificationsObservers = new ConcurrentHashMap<>();
 
     /**
      * The observers that will be notified of input notifications
      */
-    private final HashMap<InputNotificationsObserver, Handler> inputNotificationsObservers = new HashMap<>();
+    private final Map<InputNotificationsObserver, Handler> inputNotificationsObservers = new ConcurrentHashMap<>();
 
     /**
      * The observers that will be notified of application notifications
      */
-    private final HashMap<ApplicationNotificationsObserver, Handler> applicationNotificationsObservers = new HashMap<>();
+    private final Map<ApplicationNotificationsObserver, Handler> applicationNotificationsObservers = new ConcurrentHashMap<>();
 
     /**
      * The observers that will be notified of playlist notifications
      */
-    private final HashMap<PlaylistNotificationsObserver, Handler> playlistNotificationsObservers = new HashMap<>();
+    private final Map<PlaylistNotificationsObserver, Handler> playlistNotificationsObservers = new ConcurrentHashMap<>();
+
+    /**
+     * The observers that will be notified of video library notifications
+     */
+    private final Map<LibraryNotificationsObserver, Handler> libraryNotificationsObservers = new ConcurrentHashMap<>();
 
     private final ExecutorService executorService;
 
@@ -365,6 +384,24 @@ public class HostConnection {
     }
 
     /**
+     * Registers an observer for video library notifications
+     *
+     * @param observer The {@link LibraryNotificationsObserver}
+     */
+    public void registerLibraryNotificationsObserver(LibraryNotificationsObserver observer, Handler handler) {
+        libraryNotificationsObservers.put(observer, handler);
+    }
+
+    /**
+     * Unregisters an observer from the video library notifications
+     *
+     * @param observer The {@link LibraryNotificationsObserver}
+     */
+    public void unregisterLibraryNotificationsObserver(LibraryNotificationsObserver observer) {
+        libraryNotificationsObservers.remove(observer);
+    }
+
+    /**
      * Calls the remote method on the Kodi host asynchronously, using a background thread
      * The result of the call will be posted in the {@link ApiCallback callback} parameter, on the specified
      * {@link android.os.Handler}. If the results aren't needed, null can be passed for both parameters to ignore them
@@ -448,7 +485,9 @@ public class HostConnection {
             String id = String.valueOf(methodId);
             MethodCallInfo<?> methodCallInfo = clientCallbacks.get(id);
             if (methodCallInfo != null) {
-                clientCallbacks.put(id, new MethodCallInfo<>((ApiMethod<T>) methodCallInfo.method, callback, handler));
+                MethodCallInfo<T> updated = new MethodCallInfo<>((ApiMethod<T>) methodCallInfo.method, callback, handler);
+                updated.socket = methodCallInfo.socket;
+                clientCallbacks.put(id, updated);
                 return true;
             }
             return false;
@@ -673,6 +712,11 @@ public class HostConnection {
                     socket = openTcpConnection(hostInfo);
                     startListenerThread(socket);
                 }
+                // Remember which socket the call went out on, to fail it if that socket goes away
+                synchronized (clientCallbacks) {
+                    final MethodCallInfo<?> methodCallInfo = clientCallbacks.get(methodId);
+                    if (methodCallInfo != null) methodCallInfo.socket = socket;
+                }
 
                 // Write request
                 sendTcpRequest(socket, method.toJsonString());
@@ -722,7 +766,7 @@ public class HostConnection {
             writer.flush();
         } catch (Exception e) {
             LogUtils.LOGW(TAG, "Failed to send TCP request: " + request, e);
-            disconnect();
+            closeSocket(socket, "Connection lost");
             throw new ApiException(ApiException.IO_EXCEPTION_WHILE_SENDING_REQUEST, e);
         }
     }
@@ -741,16 +785,20 @@ public class HostConnection {
                 while ((jsonResponse = objectMapper.readTree(jsonParser)) != null) {
                     if (LOG_REQUESTS) LogUtils.LOGD(TAG, "TCP response: " + jsonResponse);
 //                        LogUtils.LOGD_FULL(TAG, "Read from socket: " + jsonResponse.toString());
-                    handleTcpResponse(jsonResponse);
+                    try {
+                        handleTcpResponse(jsonResponse);
+                    } catch (RuntimeException e) {
+                        // One unexpected message mustn't end the connection
+                        LogUtils.LOGW(TAG, "Couldn't handle a TCP message.", e);
+                    }
                 }
             } catch (JsonProcessingException e) {
                 LogUtils.LOGW(TAG, "Got an exception while parsing JSON response.", e);
-                callErrorCallback(null, new ApiException(ApiException.INVALID_JSON_RESPONSE_FROM_HOST, e));
             } catch (IOException e) {
                 LogUtils.LOGW(TAG, "Error reading from socket.", e);
-                callErrorCallback(null, new ApiException(ApiException.IO_EXCEPTION_WHILE_READING_RESPONSE, e));
             } finally {
-                disconnect();
+                // Only this thread's socket: a new one may be open already
+                closeSocket(socket, "Connection closed");
             }
         });
         tcpListenerThread.start();
@@ -918,6 +966,16 @@ public class HostConnection {
                     }
                     break;
                 }
+                case VideoLibrary.OnUpdate.NOTIFICATION_NAME:
+                case VideoLibrary.OnRemove.NOTIFICATION_NAME:
+                case VideoLibrary.OnScanFinished.NOTIFICATION_NAME:
+                case VideoLibrary.OnCleanFinished.NOTIFICATION_NAME: {
+                    for (final LibraryNotificationsObserver observer : libraryNotificationsObservers.keySet()) {
+                        Handler handler = libraryNotificationsObservers.get(observer);
+                        postOrRunNow(handler, observer::onVideoLibraryChanged);
+                    }
+                    break;
+                }
             }
             LogUtils.LOGD(TAG, "Got a notification: " + jsonResponse.get("method").textValue());
         } else {
@@ -928,7 +986,10 @@ public class HostConnection {
                 callErrorCallback(methodId, new ApiException(ApiException.API_ERROR, jsonResponse));
             } else {
                 // Success response
-                final MethodCallInfo<?> methodCallInfo = clientCallbacks.get(methodId);
+                final MethodCallInfo<?> methodCallInfo;
+                synchronized (clientCallbacks) {
+                    methodCallInfo = clientCallbacks.get(methodId);
+                }
 
                 if (methodCallInfo != null) {
                     try {
@@ -945,68 +1006,68 @@ public class HostConnection {
                         }
                     } catch (ApiException e) {
                         callErrorCallback(methodId, e);
+                    } catch (RuntimeException e) {
+                        // A result that isn't what we expect, still an answer the caller is waiting for
+                        callErrorCallback(methodId, new ApiException(ApiException.INVALID_JSON_RESPONSE_FROM_HOST, e));
                     }
                 }
-            }
-        }
-    }
-
-    private <T> void callErrorCallback(String methodId, final ApiException error) {
-        synchronized (clientCallbacks) {
-            if (methodId != null) {
-                // Send error back to client
-                final MethodCallInfo<?> methodCallInfo = clientCallbacks.get(methodId);
-                if (methodCallInfo != null) {
-                    @SuppressWarnings("unchecked") final ApiCallback<T> callback = (ApiCallback<T>) methodCallInfo.callback;
-
-                    if (callback != null) {
-                        postOrRunNow(methodCallInfo.handler, () -> callback.onError(error.getCode(), error.getMessage()));
-                    }
-                }
-                clientCallbacks.remove(methodId);
-            } else {
-                // Notify all pending clients, it might be an error for them
-                for (String id : clientCallbacks.keySet()) {
-                    final MethodCallInfo<?> methodCallInfo = clientCallbacks.get(id);
-                    if (methodCallInfo == null) continue;
-                    @SuppressWarnings("unchecked") final ApiCallback<T> callback = (ApiCallback<T>) methodCallInfo.callback;
-
-                    if (callback != null) {
-                        postOrRunNow(methodCallInfo.handler, () -> callback.onError(error.getCode(), error.getMessage()));
-                    }
-                }
-
-                clientCallbacks.clear();
             }
         }
     }
 
     /**
+     * Sends an error to whoever is waiting for the answer of a method
+     */
+    private void callErrorCallback(String methodId, final ApiException error) {
+        final MethodCallInfo<?> methodCallInfo;
+        synchronized (clientCallbacks) {
+            methodCallInfo = clientCallbacks.remove(methodId);
+        }
+        if (methodCallInfo != null) methodCallInfo.fail(error);
+    }
+
+    /**
      * Cleans up used resources.
      * This method should always be called if the protocol used is TCP, so we can shutdown gracefully
+     * Calls still waiting for an answer get an error. The next call opens a new connection.
      */
     public void disconnect() {
         if (protocol == PROTOCOL_HTTP)
             return;
 
-        Socket oldSocket = socket;
-        socket = null;
-        // Close socket asynchronously, in a synchronized block
-        executorService.execute(() -> {
-            synchronized (this) {
-                try {
-                    if (oldSocket != null) {
-                        // Remove pending calls
-                        clientCallbacks.clear();
-                        if (!oldSocket.isClosed()) {
-                            oldSocket.close();
-                        }
-                    }
-                } catch (IOException e) {
-                    LogUtils.LOGE(TAG, "Error while closing socket", e);
+        final Socket oldSocket = socket;
+        if (oldSocket == null) return;
+        // Asynchronously, as this can be called from the UI thread
+        executorService.execute(() -> closeSocket(oldSocket, "Disconnected"));
+    }
+
+    /**
+     * Closes a socket and answers, with an error, the calls that went out on it. Without an answer their callers
+     * would wait forever, and those that check on Kodi periodically would stop checking.
+     */
+    private void closeSocket(final Socket oldSocket, String reason) {
+        // Closed first, as a call stuck writing to it holds the lock
+        try {
+            oldSocket.close();
+        } catch (IOException e) {
+            LogUtils.LOGE(TAG, "Error while closing socket", e);
+        }
+        synchronized (this) {
+            if (socket == oldSocket) socket = null;
+        }
+
+        final List<MethodCallInfo<?>> unanswered = new ArrayList<>();
+        synchronized (clientCallbacks) {
+            for (Iterator<MethodCallInfo<?>> it = clientCallbacks.values().iterator(); it.hasNext(); ) {
+                MethodCallInfo<?> methodCallInfo = it.next();
+                if (methodCallInfo.socket == oldSocket) {
+                    unanswered.add(methodCallInfo);
+                    it.remove();
                 }
             }
-        });
+        }
+        final ApiException error = new ApiException(ApiException.IO_EXCEPTION_WHILE_READING_RESPONSE, reason);
+        for (MethodCallInfo<?> methodCallInfo : unanswered) methodCallInfo.fail(error);
     }
 
     private static void postOrRunNow(Handler handler, Runnable r) {
@@ -1026,11 +1087,19 @@ public class HostConnection {
         public final ApiMethod<T> method;
         public final ApiCallback<T> callback;
         public final Handler handler;
+        /** The socket the call went out on, once it did */
+        public Socket socket = null;
 
         public MethodCallInfo(ApiMethod<T> method, ApiCallback<T> callback, Handler handler) {
             this.method = method;
             this.callback = callback;
             this.handler = handler;
+        }
+
+        void fail(final ApiException error) {
+            if (callback != null) {
+                postOrRunNow(handler, () -> callback.onError(error.getCode(), error.getMessage()));
+            }
         }
     }
 }

@@ -31,6 +31,7 @@ import org.xbmc.kore.host.HostConnection;
 import org.xbmc.kore.utils.LogUtils;
 
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Service that syncs the XBMC local database with the remote library
@@ -75,6 +76,13 @@ public class LibrarySyncService extends Service {
 
     private ArrayList<SyncOrchestrator> syncOrchestrators;
 
+    private static final AtomicInteger runningSyncs = new AtomicInteger();
+
+    /** Whether a sync, of anything, is running */
+    public static boolean isSyncing() {
+        return runningSyncs.get() > 0;
+    }
+
     private final IBinder serviceBinder = new LocalBinder();
 
     @Override
@@ -100,7 +108,10 @@ public class LibrarySyncService extends Service {
 
         SyncOrchestrator syncOrchestrator = new SyncOrchestrator(this, startId, hostInfo,
                 callbackHandler, getContentResolver());
-        syncOrchestrator.setListener(syncOrchestrator1 -> stopSelf(startId));
+        syncOrchestrator.setListener(finished -> {
+            runningSyncs.updateAndGet(running -> Math.max(0, running - 1));
+            stopSelf(startId);
+        });
 
         syncOrchestrators.add(syncOrchestrator);
 
@@ -150,6 +161,7 @@ public class LibrarySyncService extends Service {
         }
 
         // Start syncing
+        runningSyncs.incrementAndGet();
         syncOrchestrator.startSync();
 
         // If we get killed, after returning from here, don't restart
@@ -164,6 +176,8 @@ public class LibrarySyncService extends Service {
     @Override
     public void onDestroy() {
         LogUtils.LOGD(TAG, "Destroying the service.");
+        // Android stopped the service: what was still running never finishes
+        runningSyncs.set(0);
         handlerThread.quitSafely();
     }
 

@@ -20,8 +20,10 @@ import android.os.Looper;
 
 import org.xbmc.kore.host.actions.GetPlaylist;
 import org.xbmc.kore.jsonrpc.ApiCallback;
+import org.xbmc.kore.jsonrpc.ApiException;
 import org.xbmc.kore.jsonrpc.method.JSONRPC;
 import org.xbmc.kore.jsonrpc.method.Player;
+import org.xbmc.kore.jsonrpc.method.XBMC;
 import org.xbmc.kore.jsonrpc.notification.Application;
 import org.xbmc.kore.jsonrpc.notification.Input;
 import org.xbmc.kore.jsonrpc.notification.Player.NotificationsData;
@@ -35,6 +37,8 @@ import org.xbmc.kore.utils.LogUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * Object that listens to a connection and notifies observers about changes in its state
@@ -52,7 +56,8 @@ public class HostConnectionObserver
                    HostConnection.SystemNotificationsObserver,
                    HostConnection.InputNotificationsObserver,
                    HostConnection.ApplicationNotificationsObserver,
-                   HostConnection.PlaylistNotificationsObserver {
+                   HostConnection.PlaylistNotificationsObserver,
+                   HostConnection.LibraryNotificationsObserver {
     public static final String TAG = LogUtils.makeLogTag(HostConnectionObserver.class);
 
     public interface PlaylistEventsObserver {
@@ -158,6 +163,16 @@ public class HostConnectionObserver
     }
 
     /**
+     * Interface that an observer has to implement to hear about changes to the video library
+     */
+    public interface LibraryEventsObserver {
+        /**
+         * Something in the library changed, or may have while there was no connection
+         */
+        void onVideoLibraryChanged();
+    }
+
+    /**
      * Interface that an observer has to implement to receive the connection status
      */
     public interface ConnectionStatusObserver {
@@ -198,6 +213,7 @@ public class HostConnectionObserver
     private final List<ApplicationEventsObserver> applicationEventsObservers = new ArrayList<>();
     private final List<PlaylistEventsObserver> playlistEventsObservers = new ArrayList<>();
     private final List<ConnectionStatusObserver> connectionStatusObservers = new ArrayList<>();
+    private final List<LibraryEventsObserver> libraryEventsObservers = new ArrayList<>();
 
     // This controls the frequency with wich the playlist is checked.
     // It's checked everytime it reaches 0, being reset afterwards
@@ -205,19 +221,38 @@ public class HostConnectionObserver
 
     // Associate the Handler with the UI thread
     private final Handler checkerHandler = new Handler(Looper.getMainLooper());
+
+    /**
+     * Identifies the running periodic check. Starting it again makes the previous one stop, whatever answer it's
+     * waiting for, so there's always exactly one
+     */
+    private int checkerGeneration = 0;
+
+    /**
+     * How many checks of the connection failed in a row. One can fail for no good reason, such as the first after
+     * the phone wakes up with its connection gone, and the next, on a new connection, works
+     */
+    private int failedPings = 0;
+
+    /** Same, for the checks of what's playing */
+    private int failedChecks = 0;
+
+    private boolean hasObservers() {
+        return !(playerEventsObservers.isEmpty() &&
+                 applicationEventsObservers.isEmpty() &&
+                 playlistEventsObservers.isEmpty() &&
+                 connectionStatusObservers.isEmpty() &&
+                 libraryEventsObservers.isEmpty());
+    }
+
     private final Runnable httpCheckerRunnable = new Runnable() {
         @Override
         public void run() {
             final int HTTP_NOTIFICATION_CHECK_INTERVAL = 2000;
             // If no one is listening to this, just exit
-            if (playerEventsObservers.isEmpty() &&
-                applicationEventsObservers.isEmpty() &&
-                playlistEventsObservers.isEmpty() &&
-                connectionStatusObservers.isEmpty())
-                return;
+            if (!hasObservers()) return;
 
-            if (!playerEventsObservers.isEmpty())
-                checkWhatsPlaying();
+            checkWhatsPlaying();
 
             if (!applicationEventsObservers.isEmpty())
                 getApplicationProperties();
@@ -240,46 +275,58 @@ public class HostConnectionObserver
         }
     };
 
+    /**
+     * Over TCP Kodi announces changes, but announcements can be missed: while the phone sleeps, while Kodi is busy,
+     * or because Kodi doesn't make one (changing the tempo). So what's playing is read again with every ping
+     */
     private final Runnable tcpCheckerRunnable = new Runnable() {
         @Override
         public void run() {
             // If no one is listening to this, just exit
-            if (playerEventsObservers.isEmpty() &&
-                applicationEventsObservers.isEmpty() &&
-                playlistEventsObservers.isEmpty() &&
-                connectionStatusObservers.isEmpty())
-                return;
+            if (!hasObservers()) return;
 
             final int PING_AFTER_ERROR_CHECK_INTERVAL = 2000,
-                    PING_AFTER_SUCCESS_CHECK_INTERVAL = 5000;
-            JSONRPC.Ping ping = new JSONRPC.Ping();
-            ping.execute(connection, new ApiCallback<String>() {
+                    PING_AFTER_FIRST_ERROR_CHECK_INTERVAL = 250,
+                    PING_AFTER_SUCCESS_CHECK_INTERVAL = 5000,
+                    PING_TIMEOUT = 5000,
+                    PLAYLIST_CHECK_FREQUENCY = 6;
+            final int generation = checkerGeneration;
+            // A connection can be dead without an error, for instance after the phone slept. Dropping it fails the
+            // ping, and the next one opens a new connection
+            final Runnable timeout = connection::disconnect;
+            checkerHandler.postDelayed(timeout, PING_TIMEOUT);
+
+            new JSONRPC.Ping().execute(connection, new ApiCallback<String>() {
                 @Override
                 public void onSuccess(String result) {
-                    // Ok, we've got a ping, if there are playerEventsObservers and
-                    // we were in a error or uninitialized state, update
-                    if ((!playerEventsObservers.isEmpty()) &&
-                        ((hostState.lastPlayerEventsResult == PlayerEventsObserver.PLAYER_NO_RESULT) ||
-                         (hostState.lastPlayerEventsResult == PlayerEventsObserver.PLAYER_CONNECTION_ERROR))) {
-                        LogUtils.LOGD(TAG, "Checking what's playing because we don't have info about it");
-                        checkWhatsPlaying();
-                    }
+                    checkerHandler.removeCallbacks(timeout);
+                    if (generation != checkerGeneration) return;
 
-                    if ((!playlistEventsObservers.isEmpty()) &&
-                        (hostState.lastPlayerEventsResult == PlayerEventsObserver.PLAYER_CONNECTION_ERROR)) {
+                    final boolean reconnected = failedPings > 0;
+                    failedPings = 0;
+                    checkWhatsPlaying();
+                    if (!applicationEventsObservers.isEmpty()) getApplicationProperties();
+                    if (!playlistEventsObservers.isEmpty() && (reconnected || --checkPlaylistFrequencyCounter <= 0)) {
+                        checkPlaylistFrequencyCounter = PLAYLIST_CHECK_FREQUENCY;
                         checkPlaylist();
                     }
-
-                    if (!connectionStatusObservers.isEmpty()) {
-                        notifyConnectionStatusSucess(connectionStatusObservers);
-                    }
+                    if (reconnected) onVideoLibraryChanged();
+                    notifyConnectionStatusSucess(connectionStatusObservers);
 
                     checkerHandler.postDelayed(tcpCheckerRunnable, PING_AFTER_SUCCESS_CHECK_INTERVAL);
                 }
 
                 @Override
                 public void onError(int errorCode, String description) {
-                    // Notify a connection error
+                    checkerHandler.removeCallbacks(timeout);
+                    if (generation != checkerGeneration) return;
+
+                    failedPings++;
+                    if (failedPings == 1 &&
+                        hostState.lastConnectionStatusResult == ConnectionStatusObserver.CONNECTION_SUCCESS) {
+                        checkerHandler.postDelayed(tcpCheckerRunnable, PING_AFTER_FIRST_ERROR_CHECK_INTERVAL);
+                        return;
+                    }
                     notifyConnectionError(errorCode, description, playerEventsObservers);
                     notifyConnectionStatusError(errorCode, description, connectionStatusObservers);
                     checkerHandler.postDelayed(tcpCheckerRunnable, PING_AFTER_ERROR_CHECK_INTERVAL);
@@ -294,6 +341,8 @@ public class HostConnectionObserver
         String lastPlayerEventsErrorDescription;
         PlayerType.GetActivePlayersReturnType lastGetActivePlayerResult = null;
         PlayerType.PropertyValue lastGetPropertiesResult = null;
+        // The properties the observers were last told about, which their playback time runs on from
+        PlayerType.PropertyValue reportedPropertiesResult = null;
         ListType.ItemsAll lastGetItemResult = null;
         boolean volumeMuted = false;
         int volumeLevel = -1;  // -1 indicates no volumeLevel known
@@ -333,8 +382,9 @@ public class HostConnectionObserver
                 connection.registerSystemNotificationsObserver(this, checkerHandler);
                 connection.registerInputNotificationsObserver(this, checkerHandler);
             }
-            startCheckerHandler();
         }
+        // The last result can be old news by now: check again right away
+        startCheckerHandler();
     }
 
     /**
@@ -359,7 +409,40 @@ public class HostConnectionObserver
                 connection.unregisterInputNotificationsObserver(this);
             }
             hostState.lastPlayerEventsResult = PlayerEventsObserver.PLAYER_NO_RESULT;
+            hostState.reportedPropertiesResult = null;
         }
+    }
+
+    /**
+     * Registers a new observer that will be notified about changes to the video library. Only Kodi reached through
+     * TCP announces them
+     * @param observer Observer
+     */
+    public void registerLibraryObserver(LibraryEventsObserver observer) {
+        if (this.connection == null || observer == null) return;
+
+        if (!libraryEventsObservers.contains(observer))
+            libraryEventsObservers.add(observer);
+        if (connection.getProtocol() == HostConnection.PROTOCOL_TCP)
+            connection.registerLibraryNotificationsObserver(this, checkerHandler);
+    }
+
+    /**
+     * Unregisters a previously registered observer
+     * @param observer Observer to unregister
+     */
+    public void unregisterLibraryObserver(LibraryEventsObserver observer) {
+        if (this.connection == null || observer == null) return;
+
+        libraryEventsObservers.remove(observer);
+        if (libraryEventsObservers.isEmpty())
+            connection.unregisterLibraryNotificationsObserver(this);
+    }
+
+    @Override
+    public void onVideoLibraryChanged() {
+        for (final LibraryEventsObserver observer : new ArrayList<>(libraryEventsObservers))
+            observer.onVideoLibraryChanged();
     }
 
     /**
@@ -491,13 +574,16 @@ public class HostConnectionObserver
      * Unregisters all observers
      */
     public void stopObserving() {
-        for (final PlayerEventsObserver observer : playerEventsObservers)
+        for (final PlayerEventsObserver observer : new ArrayList<>(playerEventsObservers))
             observer.onObserverStopObserving();
 
         playerEventsObservers.clear();
         playlistEventsObservers.clear();
         applicationEventsObservers.clear();
         connectionStatusObservers.clear();
+        libraryEventsObservers.clear();
+        checkerGeneration++;
+        checkerHandler.removeCallbacksAndMessages(null);
 
         if (connection.getProtocol() == HostConnection.PROTOCOL_TCP) {
             connection.unregisterPlayerNotificationsObserver(this);
@@ -505,7 +591,7 @@ public class HostConnectionObserver
             connection.unregisterInputNotificationsObserver(this);
             connection.unregisterApplicationNotificationsObserver(this);
             connection.unregisterPlaylistNotificationsObserver(this);
-            checkerHandler.removeCallbacks(tcpCheckerRunnable);
+            connection.unregisterLibraryNotificationsObserver(this);
         }
         hostState = new HostState();
     }
@@ -531,64 +617,80 @@ public class HostConnectionObserver
             LogUtils.LOGD(TAG, "OnPlay notification ignored. Will wait for OnAVStart.");
             return;
         }
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onResume(org.xbmc.kore.jsonrpc.notification.Player.OnResume notification) {
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onPause(org.xbmc.kore.jsonrpc.notification.Player.OnPause notification) {
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onSpeedChanged(org.xbmc.kore.jsonrpc.notification.Player.OnSpeedChanged notification) {
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onSeek(org.xbmc.kore.jsonrpc.notification.Player.OnSeek notification) {
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onStop(org.xbmc.kore.jsonrpc.notification.Player.OnStop notification) {
         // We could directly notify that nothing is playing here, but in Kodi Leia everytime
         // there's a playlist change, onStop is triggered, which caused the UI to display
         // that nothing was being played. Checking what's playing prevents this.
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onAVStart(org.xbmc.kore.jsonrpc.notification.Player.OnAVStart notification) {
-        checkWhatsPlaying();
+        checkAfterEvent();
     }
 
     public void onAVChange(org.xbmc.kore.jsonrpc.notification.Player.OnAVChange notification) {
-        // Just ignore this, as it is fired by Kodi very often, and we're only
-        // interested in play/resume/stop changes
+        // The audio or subtitle stream may have changed. Kodi fires this very often, so once it settles
+        scheduleCheck(AFTER_EVENT_CHECK_DELAY);
+    }
+
+    private static final int AFTER_EVENT_CHECK_DELAY = 1200;
+
+    /**
+     * Checks what's playing now, and once more when it has settled: right after starting or seeking Kodi can still
+     * report the time from before, or none
+     */
+    private void checkAfterEvent() {
+        checkWhatsPlaying();
+        scheduleCheck(AFTER_EVENT_CHECK_DELAY);
+    }
+
+    private final Runnable scheduledCheck = this::checkWhatsPlaying;
+
+    private void scheduleCheck(int delay) {
+        checkerHandler.removeCallbacks(scheduledCheck);
+        checkerHandler.postDelayed(scheduledCheck, delay);
     }
 
     /**
      * The {@link HostConnection.SystemNotificationsObserver} interface methods
      */
     public void onQuit(System.OnQuit notification) {
-        // Copy list to prevent ConcurrentModificationExceptions
-        List<PlayerEventsObserver> allObservers = new ArrayList<>(playerEventsObservers);
-        for (final PlayerEventsObserver observer : allObservers) {
-            observer.onSystemQuit();
-        }
+        notifySystemQuit();
     }
 
     public void onRestart(System.OnRestart notification) {
-        // Copy list to prevent ConcurrentModificationExceptions
-        List<PlayerEventsObserver> allObservers = new ArrayList<>(playerEventsObservers);
-        for (final PlayerEventsObserver observer : allObservers) {
-            observer.onSystemQuit();
-        }
+        notifySystemQuit();
     }
 
     public void onSleep(System.OnSleep notification) {
+        notifySystemQuit();
+    }
+
+    private void notifySystemQuit() {
+        // Whatever comes next is news, even if it's the same as before
+        hostState.lastPlayerEventsResult = PlayerEventsObserver.PLAYER_NO_RESULT;
+        hostState.reportedPropertiesResult = null;
         // Copy list to prevent ConcurrentModificationExceptions
-        List<PlayerEventsObserver> allObservers = new ArrayList<>(playerEventsObservers);
-        for (final PlayerEventsObserver observer : allObservers) {
+        for (final PlayerEventsObserver observer : new ArrayList<>(playerEventsObservers)) {
             observer.onSystemQuit();
         }
     }
@@ -606,7 +708,7 @@ public class HostConnectionObserver
         hostState.volumeMuted = notification.muted;
         hostState.volumeLevel = notification.volume;
 
-        for (ApplicationEventsObserver observer : applicationEventsObservers) {
+        for (ApplicationEventsObserver observer : new ArrayList<>(applicationEventsObservers)) {
             observer.onApplicationVolumeChanged(notification.volume, notification.muted);
         }
     }
@@ -618,7 +720,7 @@ public class HostConnectionObserver
         else
             hostState.lastGetPlaylistResults = new ArrayList<>();
 
-        for (PlaylistEventsObserver observer : playlistEventsObservers) {
+        for (PlaylistEventsObserver observer : new ArrayList<>(playlistEventsObservers)) {
             observer.onPlaylistClear(notification.playlistId);
         }
     }
@@ -633,17 +735,16 @@ public class HostConnectionObserver
         checkPlaylist();
     }
 
+    /**
+     * Starts the periodic check, or starts it over, which checks right away
+     */
     private void startCheckerHandler() {
-        // Check if checkerHandler is already running, to prevent multiple runnables to be posted
-        // when multiple observers are registered.
-        if (checkerHandler.hasMessages(0))
-            return;
-
-        if (connection.getProtocol() == HostConnection.PROTOCOL_TCP) {
-            checkerHandler.post(tcpCheckerRunnable);
-        } else {
-            checkerHandler.post(httpCheckerRunnable);
-        }
+        checkerGeneration++;
+        checkPlaylistFrequencyCounter = 0;
+        Runnable checker = (connection.getProtocol() == HostConnection.PROTOCOL_TCP) ?
+                           tcpCheckerRunnable : httpCheckerRunnable;
+        checkerHandler.removeCallbacks(checker);
+        checkerHandler.post(checker);
     }
 
     private void getApplicationProperties() {
@@ -656,23 +757,27 @@ public class HostConnectionObserver
                 hostState.volumeMuted = result.muted;
                 hostState.volumeLevel = result.volume;
 
-                for (ApplicationEventsObserver observer : applicationEventsObservers) {
+                for (ApplicationEventsObserver observer : new ArrayList<>(applicationEventsObservers)) {
                     observer.onApplicationVolumeChanged(result.volume, result.muted);
                 }
             }
 
             @Override
             public void onError(int errorCode, String description) {
+                // Whether there's a connection is for the other checks to tell
                 LogUtils.LOGD(TAG, "Could not get application properties");
-                notifyConnectionError(errorCode, description, playerEventsObservers);
             }
         }, checkerHandler);
     }
 
     private boolean isCheckingPlaylist = false;
+    // Whether the playlist changed during a check, which may have missed it
+    private boolean checkPlaylistAgain = false;
     private void checkPlaylist() {
-        if (isCheckingPlaylist)
+        if (isCheckingPlaylist) {
+            checkPlaylistAgain = true;
             return;
+        }
 
         if (HostConnection.LOG_REQUESTS) LogUtils.LOGD(TAG, "Checking playlists");
         isCheckingPlaylist = true;
@@ -680,7 +785,7 @@ public class HostConnectionObserver
         new GetPlaylist().execute(connection, new ApiCallback<ArrayList<GetPlaylist.GetPlaylistResult>>() {
             @Override
             public void onSuccess(ArrayList<GetPlaylist.GetPlaylistResult> result) {
-                isCheckingPlaylist = false;
+                playlistCheckDone();
 
                 if (result.isEmpty()) {
                     callPlaylistsOnClear(hostState.lastGetPlaylistResults);
@@ -690,7 +795,7 @@ public class HostConnectionObserver
 
                 if (!(hostState.lastGetPlaylistResults != null &&
                     hostState.lastGetPlaylistResults.equals(result))) {
-                    for (PlaylistEventsObserver observer : playlistEventsObservers) {
+                    for (PlaylistEventsObserver observer : new ArrayList<>(playlistEventsObservers)) {
                         observer.onPlaylistsAvailable(result);
                     }
                 }
@@ -712,19 +817,27 @@ public class HostConnectionObserver
 
             @Override
             public void onError(int errorCode, String description) {
-                isCheckingPlaylist = false;
+                playlistCheckDone();
 
-                for (PlaylistEventsObserver observer : playlistEventsObservers) {
+                for (PlaylistEventsObserver observer : new ArrayList<>(playlistEventsObservers)) {
                     observer.onPlaylistError(errorCode, description);
                 }
             }
         }, checkerHandler);
     }
 
+    private void playlistCheckDone() {
+        isCheckingPlaylist = false;
+        if (checkPlaylistAgain) {
+            checkPlaylistAgain = false;
+            checkerHandler.post(this::checkPlaylist);
+        }
+    }
+
     private void callPlaylistsOnClear(ArrayList<GetPlaylist.GetPlaylistResult> clearedPlaylists) {
         if (clearedPlaylists == null) return;
         for (GetPlaylist.GetPlaylistResult getPlaylistResult : clearedPlaylists) {
-            for (PlaylistEventsObserver observer : playlistEventsObservers) {
+            for (PlaylistEventsObserver observer : new ArrayList<>(playlistEventsObservers)) {
                 observer.onPlaylistClear(getPlaylistResult.id);
             }
         }
@@ -739,11 +852,15 @@ public class HostConnectionObserver
         ping.execute(connection, new ApiCallback<String>() {
             @Override
             public void onSuccess(String result) {
+                failedPings = 0;
                 notifyConnectionStatusSucess(connectionStatusObservers);
             }
 
             @Override
             public void onError(int errorCode, String description) {
+                failedPings++;
+                if (failedPings == 1 &&
+                    hostState.lastConnectionStatusResult == ConnectionStatusObserver.CONNECTION_SUCCESS) return;
                 notifyConnectionStatusError(errorCode, description, connectionStatusObservers);
             }
         }, checkerHandler);
@@ -753,7 +870,7 @@ public class HostConnectionObserver
         // Reply if different from last result
         if (hostState.lastConnectionStatusResult != ConnectionStatusObserver.CONNECTION_SUCCESS) {
             hostState.lastConnectionStatusResult = ConnectionStatusObserver.CONNECTION_SUCCESS;
-            for (final ConnectionStatusObserver observer : observers) {
+            for (final ConnectionStatusObserver observer : new ArrayList<>(observers)) {
                 observer.onConnectionStatusSuccess();
             }
         }
@@ -766,7 +883,7 @@ public class HostConnectionObserver
             hostState.lastConnectionStatusResult = ConnectionStatusObserver.CONNECTION_ERROR;
             hostState.lastConnectionStatusErrorCode = errorCode;
             hostState.lastConnectionStatusErrorDescription = description;
-            for (final ConnectionStatusObserver observer : observers) {
+            for (final ConnectionStatusObserver observer : new ArrayList<>(observers)) {
                 observer.onConnectionStatusError(errorCode, description);
             }
         }
@@ -778,21 +895,52 @@ public class HostConnectionObserver
      */
     private boolean checkingWhatsPlaying = false;
 
+    // Whether something changed during a check, which may have missed it
+    private boolean checkAgain = false;
+
     /**
      * Checks whats playing and notifies observers
      */
     private void checkWhatsPlaying() {
-        // We don't properly protect this against race conditions because it's
-        // not worth the trouble - we can safely call Kodi multiple times.
+        if (playerEventsObservers.isEmpty()) return;
         if (checkingWhatsPlaying) {
-            LogUtils.LOGD(TAG, "Already checking what's playing, returning");
+            LogUtils.LOGD(TAG, "Already checking what's playing, will check again after");
+            checkAgain = true;
             return;
         }
         checkingWhatsPlaying = true;
+        checkAgain = false;
         if (HostConnection.LOG_REQUESTS) LogUtils.LOGD(TAG, "Checking what's playing");
 
-        // Start the calls: Player.GetActivePlayers -> Player.GetProperties -> Player.GetItem
+        // Start the calls: Player.GetActivePlayers -> Player.GetProperties -> (tempo) -> Player.GetItem
         chainCallGetActivePlayers();
+    }
+
+    private void checkDone() {
+        checkingWhatsPlaying = false;
+        if (checkAgain) {
+            checkAgain = false;
+            checkerHandler.post(this::checkWhatsPlaying);
+        }
+    }
+
+    /**
+     * One of the calls that check what's playing failed. That doesn't have to mean the connection did: between two
+     * items the player goes away in the middle of the calls, and Kodi answers that there's no such player
+     */
+    private void checkFailed(int errorCode, String description) {
+        LogUtils.LOGD(TAG, "Couldn't check what's playing: " + description);
+        checkDone();
+        failedChecks++;
+        final boolean kodiAnswered = (errorCode == ApiException.API_ERROR);
+        if (kodiAnswered && failedChecks <= 3) {
+            scheduleCheck(700);
+        } else if (!kodiAnswered && failedChecks == 1 &&
+                   hostState.lastPlayerEventsResult != PlayerEventsObserver.PLAYER_NO_RESULT) {
+            scheduleCheck(500);
+        } else {
+            notifyConnectionError(errorCode, description, playerEventsObservers);
+        }
     }
 
     /**
@@ -806,6 +954,8 @@ public class HostConnectionObserver
             public void onSuccess(ArrayList<PlayerType.GetActivePlayersReturnType> result) {
                 if (result.isEmpty()) {
                     if (HostConnection.LOG_REQUESTS) LogUtils.LOGD(TAG, "Nothing is playing");
+                    failedChecks = 0;
+                    checkDone();
                     notifyNothingIsPlaying(playerEventsObservers);
                     return;
                 }
@@ -814,8 +964,7 @@ public class HostConnectionObserver
 
             @Override
             public void onError(int errorCode, String description) {
-                LogUtils.LOGD(TAG, "Notifying error");
-                notifyConnectionError(errorCode, description, playerEventsObservers);
+                checkFailed(errorCode, description);
             }
         }, checkerHandler);
     }
@@ -848,12 +997,40 @@ public class HostConnectionObserver
         getProperties.execute(connection, new ApiCallback<PlayerType.PropertyValue>() {
             @Override
             public void onSuccess(PlayerType.PropertyValue result) {
-                chainCallGetItem(getActivePlayersResult, result);
+                chainCallGetTempo(getActivePlayersResult, result);
             }
 
             @Override
             public void onError(int errorCode, String description) {
-                notifyConnectionError(errorCode, description, playerEventsObservers);
+                checkFailed(errorCode, description);
+            }
+        }, checkerHandler);
+    }
+
+    /**
+     * Reads the tempo, how fast a video plays with its sound, which isn't among the player's properties
+     * Whatever the answer, chains execution to chainCallGetItem
+     */
+    private void chainCallGetTempo(final PlayerType.GetActivePlayersReturnType getActivePlayersResult,
+                                   final PlayerType.PropertyValue getPropertiesResult) {
+        if (getPropertiesResult.speed != 1 ||
+            !PlayerType.GetActivePlayersReturnType.VIDEO.equals(getActivePlayersResult.type)) {
+            // Paused, or fast forwarding: the tempo is as it was
+            if (hostState.lastGetPropertiesResult != null)
+                getPropertiesResult.tempo = hostState.lastGetPropertiesResult.tempo;
+            chainCallGetItem(getActivePlayersResult, getPropertiesResult);
+            return;
+        }
+        new XBMC.GetInfoLabels(XBMC.PLAYER_PLAY_SPEED).execute(connection, new ApiCallback<Map<String, String>>() {
+            @Override
+            public void onSuccess(Map<String, String> result) {
+                getPropertiesResult.tempo = XBMC.parseTempo(result.get(XBMC.PLAYER_PLAY_SPEED));
+                chainCallGetItem(getActivePlayersResult, getPropertiesResult);
+            }
+
+            @Override
+            public void onError(int errorCode, String description) {
+                chainCallGetItem(getActivePlayersResult, getPropertiesResult);
             }
         }, checkerHandler);
     }
@@ -911,12 +1088,14 @@ public class HostConnectionObserver
             @Override
             public void onSuccess(ListType.ItemsAll result) {
                 // Ok, now we got a result
+                failedChecks = 0;
+                checkDone();
                 notifySomethingIsPlaying(getActivePlayersResult, getPropertiesResult, result, playerEventsObservers);
             }
 
             @Override
             public void onError(int errorCode, String description) {
-                notifyConnectionError(errorCode, description, playerEventsObservers);
+                checkFailed(errorCode, description);
             }
         }, checkerHandler);
     }
@@ -932,7 +1111,6 @@ public class HostConnectionObserver
      * @param observers List of observers
      */
     private void notifyConnectionError(final int errorCode, final String description, List<PlayerEventsObserver> observers) {
-        checkingWhatsPlaying = false;
         // Reply if different from last result
         if (forceReply ||
             (hostState.lastPlayerEventsResult != PlayerEventsObserver.PLAYER_CONNECTION_ERROR) ||
@@ -966,7 +1144,6 @@ public class HostConnectionObserver
      * @param observers List of observers
      */
     private void notifyNothingIsPlaying(List<PlayerEventsObserver> observers) {
-        checkingWhatsPlaying = false;
         // Reply if forced or different from last result
         if (forceReply ||
             (hostState.lastPlayerEventsResult != PlayerEventsObserver.PLAYER_IS_STOPPED)) {
@@ -989,13 +1166,42 @@ public class HostConnectionObserver
         observer.onPlayerStop();
     }
 
-    private boolean getPropertiesResultChanged(PlayerType.PropertyValue getPropertiesResult) {
-        return (hostState.lastGetPropertiesResult == null) ||
-               (hostState.lastGetPropertiesResult.speed != getPropertiesResult.speed) ||
-               (hostState.lastGetPropertiesResult.canseek != getPropertiesResult.canseek) ||
-               (hostState.lastGetPropertiesResult.shuffled != getPropertiesResult.shuffled) ||
-               (!hostState.lastGetPropertiesResult.repeat.equals(getPropertiesResult.repeat)) ||
-               totalTimeChanged(hostState.lastGetPropertiesResult.totaltime, getPropertiesResult.totaltime);
+    private boolean getPropertiesResultChanged(PlayerType.PropertyValue current) {
+        final PlayerType.PropertyValue previous = hostState.reportedPropertiesResult;
+        return (previous == null) ||
+               (previous.speed != current.speed) ||
+               (previous.tempo != current.tempo) ||
+               (previous.canseek != current.canseek) ||
+               (previous.shuffled != current.shuffled) ||
+               !Objects.equals(previous.repeat, current.repeat) ||
+               (previous.playlistid != current.playlistid) ||
+               (previous.position != current.position) ||
+               (previous.subtitleenabled != current.subtitleenabled) ||
+               (indexOf(previous.currentaudiostream) != indexOf(current.currentaudiostream)) ||
+               (indexOf(previous.currentsubtitle) != indexOf(current.currentsubtitle)) ||
+               (sizeOf(previous.audiostreams) != sizeOf(current.audiostreams)) ||
+               (sizeOf(previous.subtitles) != sizeOf(current.subtitles)) ||
+               timeJumped(previous.positionMillis(current.receivedAt), current.positionMillis(current.receivedAt)) ||
+               totalTimeChanged(previous.totaltime, current.totaltime);
+    }
+
+    private static int indexOf(PlayerType.AudioStream stream) { return (stream == null) ? -1 : stream.index; }
+    private static int indexOf(PlayerType.Subtitle subtitle) { return (subtitle == null) ? -1 : subtitle.index; }
+    private static int sizeOf(List<?> list) { return (list == null) ? 0 : list.size(); }
+
+    /**
+     * Observers let the playback time run by themselves between results. They only hear about it when it's off by
+     * more than this, because someone seeked or playback stalled
+     */
+    private static final int TIME_TOLERANCE_MILLIS = 1500;
+
+    /**
+     * Checks whether the playback time isn't what it should be
+     * @param expected Where playback should be, going by what observers last heard
+     * @param actual Where it is
+     */
+    static boolean timeJumped(long expected, long actual) {
+        return Math.abs(expected - actual) > TIME_TOLERANCE_MILLIS;
     }
 
     /**
@@ -1015,11 +1221,15 @@ public class HostConnectionObserver
         return Math.abs(previous.toSeconds() - current.toSeconds()) > TOTALTIME_CHANGE_TOLERANCE_SECONDS;
     }
 
-    private boolean getItemResultChanged(ListType.ItemsAll getItemResult) {
-        return (hostState.lastGetItemResult == null) ||
-               (hostState.lastGetItemResult.id != getItemResult.id) ||
-               ((hostState.lastGetItemResult.label != null &&
-                 !hostState.lastGetItemResult.label.equals(getItemResult.label)));
+    private boolean getItemResultChanged(ListType.ItemsAll current) {
+        final ListType.ItemsAll previous = hostState.lastGetItemResult;
+        return (previous == null) ||
+               (previous.id != current.id) ||
+               !Objects.equals(previous.type, current.type) ||
+               !Objects.equals(previous.label, current.label) ||
+               !Objects.equals(previous.title, current.title) ||
+               !Objects.equals(previous.file, current.file) ||
+               !Objects.equals(previous.thumbnail, current.thumbnail);
     }
 
     /**
@@ -1034,18 +1244,20 @@ public class HostConnectionObserver
                                           final PlayerType.PropertyValue getPropertiesResult,
                                           final ListType.ItemsAll getItemResult,
                                           List<PlayerEventsObserver> observers) {
-        checkingWhatsPlaying = false;
         int currentCallResult = (getPropertiesResult.speed == 0) ?
                                 PlayerEventsObserver.PLAYER_IS_PAUSED : PlayerEventsObserver.PLAYER_IS_PLAYING;
 
-        if (forceReply ||
-            (hostState.lastPlayerEventsResult != currentCallResult) ||
-            getPropertiesResultChanged(getPropertiesResult) ||
-            getItemResultChanged(getItemResult)) {
-            hostState.lastPlayerEventsResult = currentCallResult;
-            hostState.lastGetActivePlayerResult = getActivePlayersResult;
-            hostState.lastGetPropertiesResult = getPropertiesResult;
-            hostState.lastGetItemResult = getItemResult;
+        final boolean changed = forceReply ||
+                                (hostState.lastPlayerEventsResult != currentCallResult) ||
+                                getPropertiesResultChanged(getPropertiesResult) ||
+                                getItemResultChanged(getItemResult);
+        // Always keep the latest, for observers that register later
+        hostState.lastPlayerEventsResult = currentCallResult;
+        hostState.lastGetActivePlayerResult = getActivePlayersResult;
+        hostState.lastGetPropertiesResult = getPropertiesResult;
+        hostState.lastGetItemResult = getItemResult;
+        if (changed) {
+            hostState.reportedPropertiesResult = getPropertiesResult;
             forceReply = false;
             // Copy list to prevent ConcurrentModificationExceptions
             List<PlayerEventsObserver> allObservers = new ArrayList<>(observers);
@@ -1053,21 +1265,6 @@ public class HostConnectionObserver
             for (final PlayerEventsObserver observer : allObservers) {
                 notifySomethingIsPlaying(getActivePlayersResult, getPropertiesResult, getItemResult, observer);
             }
-        }
-
-        // Workaround for when playing has started but time info isn't updated yet.
-        // See https://github.com/xbmc/Kore/issues/78#issuecomment-104148064
-        // If the playing time returned is 0sec, we'll schedule another check
-        // to give Kodi some time to report the correct playing time
-        if ((currentCallResult == PlayerEventsObserver.PLAYER_IS_PLAYING) &&
-            (connection.getProtocol() == HostConnection.PROTOCOL_TCP) &&
-            (getPropertiesResult.time.toSeconds() == 0)) {
-            LogUtils.LOGD(TAG, "Scheduling new call to check what's playing because time is 0.");
-            final int RECHECK_INTERVAL = 3000;
-            checkerHandler.postDelayed(() -> {
-                forceReply = true;
-                checkWhatsPlaying();
-            }, RECHECK_INTERVAL);
         }
     }
 
