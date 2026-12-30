@@ -15,6 +15,7 @@
  */
 package org.xbmc.kore.ui.compose
 
+import org.xbmc.kore.ui.compose.components.IdleActions
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -250,7 +251,11 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
                 }
             },
             setWatched = { section, item, watched ->
-                if (section == LibrarySection.MOVIES) playerViewModel.setMovieWatched(item.id, watched)
+                when (section) {
+                    LibrarySection.MOVIES -> playerViewModel.setMovieWatched(item.id, watched)
+                    LibrarySection.TV_SHOWS -> playerViewModel.setShowWatched(item.id, watched)
+                    else -> {}
+                }
             },
         )
     }
@@ -275,6 +280,20 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
                                                          onAlbum = { navController.navigate(AlbumRoute(it)) })
         }
     }
+    val idleActions = IdleActions(
+        open = {
+            showPlayer = false
+            navController.navigate(if (it.movieId >= 0) MovieRoute(it.movieId) else EpisodeRoute(it.tvshowId, it.episodeId))
+        },
+        browse = {
+            showPlayer = false
+            openTab(when (it) {
+                LibrarySection.MOVIES -> TopDestination.MOVIES
+                LibrarySection.TV_SHOWS -> TopDestination.TV_SHOWS
+                else -> TopDestination.MUSIC
+            })
+        },
+    )
     val openSearch = { navController.navigate(SearchRoute) }
 
     NavigationSuiteScaffold(
@@ -323,7 +342,8 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
                     screen<RemoteRoute> {
                         RemoteScreen(playerViewModel, onOpenPlayer = { showPlayer = true },
                                      onOpenMovie = { navController.navigate(MovieRoute(it)) },
-                                     onOpenEpisode = { show, episode -> navController.navigate(EpisodeRoute(show, episode)) })
+                                     onOpenEpisode = { show, episode -> navController.navigate(EpisodeRoute(show, episode)) },
+                                     idleActions = idleActions)
                     }
                     screen<MoviesRoute> {
                         LibraryScreen(R.string.movies, listOf(LibrarySection.MOVIES), shell.hostName,
@@ -422,7 +442,8 @@ fun KoreApp(playerViewModel: PlayerViewModel) {
         }
     }
 
-    if (showPlayer) PlayerSheet(playerViewModel, onDismiss = { showPlayer = false }, snackbarHostState = snackbarHostState)
+    if (showPlayer) PlayerSheet(playerViewModel, onDismiss = { showPlayer = false }, idleActions = idleActions,
+                                snackbarHostState = snackbarHostState)
     if (showHosts) HostSwitcherSheet(onDismiss = { showHosts = false }, onSwitched = { playerViewModel.startObserving() },
                                      status = playerViewModel::hostStatus)
 }

@@ -15,6 +15,7 @@
  */
 package org.xbmc.kore.ui.compose.details
 
+import org.xbmc.kore.data.WatchedLibrary
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.WindowInsets
@@ -269,7 +270,8 @@ fun DetailActions(playLabel: String, player: PlayerViewModel, item: PlaylistType
 /** Where a movie or episode was stopped, once known */
 @Composable
 fun rememberResumePoint(player: PlayerViewModel, movieId: Int = -1, episodeId: Int = -1, playcount: Int = 0): Int {
-    val seconds by produceState(0, movieId, episodeId, playcount) {
+    val version by WatchedLibrary.version.collectAsStateWithLifecycle()
+    val seconds by produceState(0, movieId, episodeId, playcount, version) {
         value = player.resumePoint(movieId = movieId, episodeId = episodeId)
     }
     return seconds

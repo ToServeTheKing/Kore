@@ -473,7 +473,7 @@ private fun QuickActionsMenu(expanded: Boolean, item: LibraryItem, section: Libr
                 onClick = { onDismiss(); actions.queue(section, item) },
             )
         }
-        if (section == LibrarySection.MOVIES) {
+        if (section.hasWatchedFilter) {
             DropdownMenuItem(
                 text = { Text(stringResource(if (item.watched) R.string.mark_unwatched_action else R.string.mark_watched_action)) },
                 leadingIcon = { Icon(Icons.Rounded.CheckCircle, null) },

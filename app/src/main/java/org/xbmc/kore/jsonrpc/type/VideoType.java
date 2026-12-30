@@ -111,6 +111,11 @@ public class VideoType {
             position = JsonUtils.doubleFromJsonNode(node, POSITION, 0);
             total = JsonUtils.doubleFromJsonNode(node, TOTAL, 0);
         }
+
+        public Resume(double position, double total) {
+            this.position = position;
+            this.total = total;
+        }
     }
 
     public static class Streams {

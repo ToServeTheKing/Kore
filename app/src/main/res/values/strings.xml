@@ -559,6 +559,26 @@
     <string name="host_checking">Checking…</string>
     <string name="marked_watched">Marked as watched</string>
     <string name="marked_unwatched">Marked as unwatched</string>
+    <plurals name="episodes_marked_watched">
+        <item quantity="one">%1$d episode marked as watched</item>
+        <item quantity="other">%1$d episodes marked as watched</item>
+    </plurals>
+    <plurals name="episodes_marked_unwatched">
+        <item quantity="one">%1$d episode marked as unwatched</item>
+        <item quantity="other">%1$d episodes marked as unwatched</item>
+    </plurals>
+    <string name="marking_failed">Couldn\'t change it on your media center: %1$s</string>
+    <string name="playback_speed">Playback speed</string>
+    <string name="playback_speed_value">%1$s×</string>
+    <string name="playback_speed_normal">Normal</string>
+    <string name="playback_speed_needs_sync">Kodi can only change the speed with \"Sync playback to display\" on. While it\'s on, Kodi decodes the sound itself instead of passing Dolby or DTS through to your receiver.</string>
+    <string name="playback_speed_turn_on">Turn on in Kodi</string>
+    <string name="playback_speed_restart">It\'s on. If the speed still can\'t be changed, stop the video and resume it.</string>
+    <string name="playback_speed_unavailable">The speed of this video can\'t be changed.</string>
+    <string name="playback_speed_paused">Resume playback to change the speed.</string>
+    <string name="resume">Resume</string>
+    <string name="details">Details</string>
+    <string name="nothing_playing_hint">Pick something to watch or listen to</string>
     <string name="removed_from_queue">Removed %1$s from the queue</string>
     <string name="playing_on">Playing on %1$s</string>
     <string name="resume_from">Resume from %1$s</string>
@@ -582,6 +602,10 @@
     <string name="writers">Writers</string>
     <string name="episodes_watched_progress">%1$d of %2$d episodes watched</string>
     <string name="play_next_episode">Play %1$s</string>
+    <string name="mark_season_watched">Mark season watched</string>
+    <string name="mark_season_unwatched">Mark season unwatched</string>
+    <string name="mark_show_watched">Mark all watched</string>
+    <string name="mark_show_unwatched">Mark all unwatched</string>
     <string name="mark_watched">Mark as watched</string>
     <string name="mark_unwatched">Mark as unwatched</string>
     <string name="show_more">More</string>

@@ -70,6 +70,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -149,11 +150,12 @@ fun TvShowDetailScreen(tvshowId: Int, player: PlayerViewModel, onBack: () -> Uni
         if (episodes > 0) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    Text(stringResource(R.string.episodes_watched_progress, watchedEpisodes, episodes),
-                         style = MaterialTheme.typography.labelLarge,
-                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val allWatched = watchedEpisodes >= episodes
+                    WatchedLine(stringResource(R.string.episodes_watched_progress, watchedEpisodes, episodes),
+                                stringResource(if (allWatched) R.string.mark_show_unwatched else R.string.mark_show_watched),
+                                onClick = { player.setShowWatched(tvshowId, !allWatched) })
                     LinearProgressIndicator(progress = { watchedEpisodes.toFloat() / episodes },
-                                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                                            modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -196,6 +198,9 @@ fun TvShowDetailScreen(tvshowId: Int, player: PlayerViewModel, onBack: () -> Uni
                             } else null,
                         )
                     }
+                }
+                seasons.firstOrNull { it.int(MediaContract.Seasons.SEASON) == selectedSeason }?.let { season ->
+                    SeasonWatchedLine(season, tvshowId, player, Modifier.padding(horizontal = 16.dp))
                 }
             }
             itemsIndexed(seasonEpisodes, key = { _, it -> "episode-" + it.int(MediaContract.Episodes.EPISODEID) }) { index, episode ->
@@ -256,6 +261,7 @@ fun SeasonScreen(tvshowId: Int, season: Int, player: PlayerViewModel, onBack: ()
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding(),
                                                   bottom = 24.dp),
                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (seasonRow != null) item { SeasonWatchedLine(seasonRow, tvshowId, player) }
             itemsIndexed(episodes) { index, episode ->
                 EpisodeRow(episode, groupItemShape(index, episodes.size),
                            onClick = { onEpisode(episode.int(MediaContract.Episodes.EPISODEID)) },
@@ -265,6 +271,28 @@ fun SeasonScreen(tvshowId: Int, season: Int, player: PlayerViewModel, onBack: ()
             }
         }
     }
+}
+
+/** How many episodes were watched, and a button to mark all of them, or none */
+@Composable
+private fun WatchedLine(text: String, action: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.layout.Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+             modifier = Modifier.weight(1f))
+        TextButton(onClick = onClick) { Text(action) }
+    }
+}
+
+@Composable
+private fun SeasonWatchedLine(season: Row, tvshowId: Int, player: PlayerViewModel, modifier: Modifier = Modifier) {
+    val count = season.int(MediaContract.Seasons.EPISODE)
+    val watched = season.int(MediaContract.Seasons.WATCHEDEPISODES)
+    if (count == 0) return
+    WatchedLine(stringResource(R.string.episodes_watched_progress, watched, count),
+                stringResource(if (watched >= count) R.string.mark_season_unwatched else R.string.mark_season_watched),
+                onClick = {
+                    player.setShowWatched(tvshowId, watched < count, season = season.int(MediaContract.Seasons.SEASON))
+                }, modifier = modifier)
 }
 
 /** An episode: tap opens it, swipe right to mark it watched (or not), swipe left to queue it */

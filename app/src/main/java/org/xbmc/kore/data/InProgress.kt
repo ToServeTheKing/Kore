@@ -22,17 +22,28 @@ import org.xbmc.kore.jsonrpc.method.VideoLibrary
 import org.xbmc.kore.jsonrpc.type.PlaylistType
 import org.xbmc.kore.jsonrpc.type.VideoType
 
-/** Movies and episodes started but not finished, most recently played first, from the current media center */
+/**
+ * Movies and episodes started but not finished, most recently played first, from the current media center
+ * @throws KodiException if neither could be read, which isn't the same as there being none
+ */
 suspend fun loadInProgress(hostManager: HostManager): List<InProgressItem> = coroutineScope {
-    val movies = async { moviesInProgress(hostManager) }
-    val episodes = async { episodesInProgress(hostManager) }
-    (movies.await() + episodes.await()).sortedByDescending { it.lastPlayed }
+    val movies = async { attempt { moviesInProgress(hostManager) } }
+    val episodes = async { attempt { episodesInProgress(hostManager) } }
+    val results = listOf(movies.await(), episodes.await())
+    if (results.all { it.isFailure }) results.first().getOrThrow()
+    results.flatMap { it.getOrDefault(emptyList()) }.sortedByDescending { it.lastPlayed }
 }
 
-private suspend fun moviesInProgress(hostManager: HostManager): List<InProgressItem> = try {
+private inline fun <T> attempt(load: () -> T): Result<T> = try {
+    Result.success(load())
+} catch (e: KodiException) {
+    Result.failure(e)
+}
+
+private suspend fun moviesInProgress(hostManager: HostManager): List<InProgressItem> {
     val connection = hostManager.connection
     val hostInfo = hostManager.hostInfo
-    VideoLibrary.GetMovies(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsMovie.TITLE,
+    return VideoLibrary.GetMovies(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsMovie.TITLE,
                            VideoType.FieldsMovie.YEAR, VideoType.FieldsMovie.ART, VideoType.FieldsMovie.THUMBNAIL,
                            VideoType.FieldsMovie.RESUME, VideoType.FieldsMovie.LASTPLAYED)
         .await(connection).items
@@ -42,17 +53,15 @@ private suspend fun moviesInProgress(hostManager: HostManager): List<InProgressI
                            hostInfo?.getImageUrl(movie.art?.fanart ?: movie.fanart ?: movie.thumbnail),
                            movie.resume?.let { if (it.total > 0) (it.position / it.total).toFloat() else 0f } ?: 0f,
                            PlaylistType.Item().apply { movieid = movie.movieid }, movieId = movie.movieid,
-                           lastPlayed = movie.lastplayed.orEmpty())
+                           lastPlayed = movie.lastplayed.orEmpty(), secondsLeft = secondsLeft(movie.resume))
         }
-} catch (e: KodiException) {
-    emptyList()
 }
 
 /** Episodes started but not finished, most recently played first */
-private suspend fun episodesInProgress(hostManager: HostManager): List<InProgressItem> = try {
+private suspend fun episodesInProgress(hostManager: HostManager): List<InProgressItem> {
     val connection = hostManager.connection
     val hostInfo = hostManager.hostInfo
-    VideoLibrary.GetEpisodes(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsEpisode.TITLE,
+    return VideoLibrary.GetEpisodes(VideoLibrary.GetMovies.inProgressFilter(), VideoType.FieldsEpisode.TITLE,
                              VideoType.FieldsEpisode.SHOWTITLE, VideoType.FieldsEpisode.SEASON,
                              VideoType.FieldsEpisode.EPISODE, VideoType.FieldsEpisode.THUMBNAIL,
                              VideoType.FieldsEpisode.RESUME, VideoType.FieldsEpisode.TVSHOWID,
@@ -67,8 +76,9 @@ private suspend fun episodesInProgress(hostManager: HostManager): List<InProgres
                            episode.resume?.let { if (it.total > 0) (it.position / it.total).toFloat() else 0f } ?: 0f,
                            PlaylistType.Item().apply { episodeid = episode.episodeid },
                            tvshowId = episode.tvshowid, episodeId = episode.episodeid,
-                           lastPlayed = episode.lastplayed.orEmpty())
+                           lastPlayed = episode.lastplayed.orEmpty(), secondsLeft = secondsLeft(episode.resume))
         }
-} catch (e: KodiException) {
-    emptyList()
 }
+
+private fun secondsLeft(resume: VideoType.Resume?): Int =
+    if (resume == null || resume.total <= 0) 0 else (resume.total - resume.position).toInt().coerceAtLeast(0)

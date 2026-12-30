@@ -15,6 +15,15 @@
  */
 package org.xbmc.kore.ui.compose.library
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
+import org.xbmc.kore.data.WatchedLibrary
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.xbmc.kore.data.rememberLibraryChanges
 import org.xbmc.kore.data.rememberLoad
 import androidx.compose.animation.animateContentSize
@@ -190,7 +199,8 @@ fun TvShowsHome(player: PlayerViewModel, onOpenShow: (Int) -> Unit, onOpenMovie:
                     WideCard(context.imageUrl(episode.thumbnail ?: episode.fanart), episode.showTitle,
                              "${episode.code} · ${episode.title}", null,
                              onPlay = { player.play(PlaylistType.Item().apply { episodeid = episode.episodeId }) },
-                             onOpen = { onOpenEpisode(episode.tvshowId, episode.episodeId) })
+                             onOpen = { onOpenEpisode(episode.tvshowId, episode.episodeId) },
+                             onWatched = { player.setEpisodeWatched(episode.tvshowId, episode.episodeId, true) })
                 }
             }
         }
@@ -213,14 +223,22 @@ fun TvShowsHome(player: PlayerViewModel, onOpenShow: (Int) -> Unit, onOpenMovie:
  * points change) and when the media center changes; not on every tick of the playing time
  */
 @Composable
-fun rememberInProgress(player: PlayerViewModel): List<InProgressItem> {
+fun rememberInProgress(player: PlayerViewModel): List<InProgressItem> = rememberInProgressOrNull(player).orEmpty()
+
+/** The same, null until it's known whether there is any */
+@Composable
+fun rememberInProgressOrNull(player: PlayerViewModel): List<InProgressItem>? {
     val key by remember(player) {
         player.state.map { Triple(it.hostName, it.isActive, it.connection) }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(null)
     val hostId = LocalContext.current.currentHostId()
-    val items by rememberLoad("inprogress:$hostId", emptyList<InProgressItem>(), key) {
+    // Also when something was marked, or the library was checked against the media center
+    val version by WatchedLibrary.version.collectAsStateWithLifecycle()
+    var known by remember(hostId) { mutableStateOf(false) }
+    val items by rememberLoad<List<InProgressItem>?>("inprogress:$hostId", null, key, version) {
         // Only ask a connected media center: an unreachable one would wipe the row
-        if (key?.third == ConnectionState.CONNECTED) player.inProgress() else null
+        if (key?.third != ConnectionState.CONNECTED) null
+        else (player.inProgress() ?: if (known) null else emptyList()).also { known = true }
     }
     return items
 }
@@ -230,12 +248,18 @@ fun ContinueWatching(items: List<InProgressItem>, player: PlayerViewModel, onOpe
                      onOpenEpisode: (Int, Int) -> Unit, compact: Boolean = false) {
     if (items.isEmpty()) return
     RowTitle(stringResource(R.string.continue_watching), compact)
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val listState = rememberLazyListState()
+    // The list would stay at the card it showed, hiding a newer one put before it
+    LaunchedEffect(items.first().movieId, items.first().episodeId) { listState.scrollToItem(0) }
+    LazyRow(state = listState, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(items, key = { "${it.movieId}:${it.episodeId}" }) { item ->
             WideCard(item.artUrl, item.title, item.subtitle, item.progress,
                      onPlay = { player.play(item.item, resume = true) },
                      onOpen = {
                          if (item.movieId >= 0) onOpenMovie(item.movieId) else onOpenEpisode(item.tvshowId, item.episodeId)
+                     }, onWatched = {
+                         if (item.movieId >= 0) player.setMovieWatched(item.movieId, true)
+                         else player.setEpisodeWatched(item.tvshowId, item.episodeId, true)
                      }, width = if (compact) 176.dp else 240.dp)
         }
     }
@@ -263,17 +287,26 @@ private fun RowTitle(text: String, compact: Boolean = false) {
                                      bottom = if (compact) 6.dp else 8.dp))
 }
 
-/** A wide card for something to play: tap plays it, a long press opens it */
+/** A wide card for something to play: tap plays it, a long press offers its details and marking it watched */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WideCard(artUrl: String?, title: String, subtitle: String, progress: Float?, onPlay: () -> Unit,
-                     onOpen: () -> Unit, width: androidx.compose.ui.unit.Dp = 240.dp) {
+                     onOpen: () -> Unit, onWatched: () -> Unit, width: androidx.compose.ui.unit.Dp = 240.dp) {
     val view = LocalView.current
+    var menu by remember { mutableStateOf(false) }
     Column(Modifier.width(width).clip(RoundedCornerShape(20.dp))
                .combinedClickable(onClick = onPlay, onLongClick = {
                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                   onOpen()
+                   menu = true
                })) {
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.details)) },
+                             leadingIcon = { Icon(Icons.Rounded.Info, null) },
+                             onClick = { menu = false; onOpen() })
+            DropdownMenuItem(text = { Text(stringResource(R.string.mark_watched_action)) },
+                             leadingIcon = { Icon(Icons.Rounded.CheckCircle, null) },
+                             onClick = { menu = false; onWatched() })
+        }
         Box {
             Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {

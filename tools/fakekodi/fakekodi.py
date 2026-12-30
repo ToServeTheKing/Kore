@@ -1,21 +1,76 @@
 #!/usr/bin/env python3
 """A stand-in Kodi media center, for trying Kore on an emulator without a real TV.
 
-It answers Kodi's JSON-RPC over HTTP with an invented library (movies, TV shows, music), a queue
+It answers Kodi's JSON-RPC over HTTP and TCP, notifications included, with an invented library (movies, TV shows, music), a queue
 and a movie that plays, and draws placeholder artwork. Nothing here talks to a real Kodi.
 See README.md beside this file for how to use it.
 """
-import argparse, json, sys, time
+import argparse, json, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-START = time.time()
 PLAYING = True
 PAUSED = False
+# The playback clock: where it was at a time, and how fast it has run since
+CLOCK_AT, CLOCK_POSITION = time.time(), 700.0
+TEMPO = 1.0
+DISPLAY_SYNC = False
 VOLUME = 60
 VERBOSE = False
 
 def playing():
     return PLAYING
+
+def playhead():
+    run = 0 if PAUSED or not PLAYING else TEMPO
+    return min(CLOCK_POSITION + (time.time() - CLOCK_AT) * run, MOVIE["runtime"])
+
+def set_clock(seconds):
+    global CLOCK_AT, CLOCK_POSITION
+    CLOCK_AT, CLOCK_POSITION = time.time(), max(0.0, float(seconds))
+
+# Kodi's TCP server, which also announces what happens
+CLIENTS, CLIENTS_LOCK = [], threading.Lock()
+SILENT = False   # keeps connections open without answering, as a TV that lost power does
+
+def notify(method, data=None):
+    if SILENT: return
+    message = json.dumps({"jsonrpc": "2.0", "method": method, "params": {"sender": "xbmc", "data": data}}).encode()
+    with CLIENTS_LOCK:
+        for client in list(CLIENTS):
+            try: client.sendall(message)
+            except OSError: CLIENTS.remove(client)
+
+def notify_player(event, **more):
+    data = {"item": {"id": MOVIE["id"], "type": MOVIE["type"]},
+            "player": {"playerid": 1, "speed": 0 if PAUSED else 1, **more}}
+    notify("Player." + event, data)
+
+def notify_watched(item):
+    notify("VideoLibrary.OnUpdate", {"item": {"id": item["id"], "type": item["type"]}, "playcount": item["playcount"]})
+
+def start_playing(item, at=0):
+    """Plays an item, first ending what played"""
+    global PLAYING, PAUSED, MOVIE, TEMPO
+    if PLAYING: end_playing(quiet=True)
+    MOVIE, PLAYING, PAUSED, TEMPO = item, True, False, 1.0
+    set_clock(at)
+    notify_player("OnPlay"); notify_player("OnAVStart")
+
+def end_playing(quiet=False):
+    """Stops, noting where, or that it was watched when near the end, as Kodi does"""
+    global PLAYING
+    if not PLAYING: return
+    at, total = playhead(), MOVIE["runtime"]
+    PLAYING = False
+    set_clock(0)
+    MOVIE["lastplayed"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    if at > total * 0.9:
+        MOVIE["playcount"] += 1
+        MOVIE["resume"] = {"position": 0, "total": 0}
+    elif at > 180: MOVIE["resume"] = {"position": at, "total": total}
+    count_watched()
+    if not quiet: notify("Player.OnStop", {"item": {"id": MOVIE["id"], "type": MOVIE["type"]}, "end": at > total * 0.9})
+    notify_watched(MOVIE)
 
 def t(seconds):
     seconds = int(seconds)
@@ -107,6 +162,14 @@ def in_progress(items, params):
         return [i for i in items if i["resume"]["position"] > 0]
     return items
 
+def count_watched():
+    for show in SHOWS:
+        show["watchedepisodes"] = sum(1 for e in EPISODES if e["tvshowid"] == show["tvshowid"] and e["playcount"])
+        show["playcount"] = 1 if show["watchedepisodes"] >= show["episode"] else 0
+    for season in SEASONS:
+        season["watchedepisodes"] = sum(1 for e in EPISODES if e["tvshowid"] == season["tvshowid"]
+                                        and e["season"] == season["season"] and e["playcount"])
+
 def library(method, params):
     params = params or {}
     # Watched changes stick, so a sync after them reads them back
@@ -114,13 +177,13 @@ def library(method, params):
         items, key = (MOVIES, "movieid") if "Movie" in method else (EPISODES, "episodeid")
         for item in items:
             if item[key] == params.get(key):
-                if "playcount" in params: item["playcount"] = params["playcount"]
+                if "playcount" in params:
+                    item["playcount"] = params["playcount"]
+                    if params["playcount"]: item["lastplayed"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                if "lastplayed" in params: item["lastplayed"] = params["lastplayed"]
                 if "resume" in params: item["resume"] = params["resume"]
-        for show in SHOWS:
-            show["watchedepisodes"] = sum(1 for e in EPISODES if e["tvshowid"] == show["tvshowid"] and e["playcount"])
-        for season in SEASONS:
-            season["watchedepisodes"] = sum(1 for e in EPISODES if e["tvshowid"] == season["tvshowid"]
-                                            and e["season"] == season["season"] and e["playcount"])
+                count_watched()
+                notify_watched(item)
         return "OK"
     if method == "VideoLibrary.GetMovies": return page(in_progress(MOVIES, params), "movies", params)
     if method == "VideoLibrary.GetMovieDetails":
@@ -225,33 +288,65 @@ MOVIE = MOVIES[6]
 QUEUE = [MOVIES[i] for i in (6, 1, 4, 11, 19, 23)]
 
 def result(method, params):
-    global PLAYING, PAUSED, MOVIE, VOLUME
+    global PAUSED, VOLUME, TEMPO, DISPLAY_SYNC
+    params = params or {}
     if VERBOSE:
         sys.stderr.write("%s %s\n" % (method, json.dumps(params)[:200] if params else "")); sys.stderr.flush()
-    if method == "Player.Stop": PLAYING = False
+    if method.startswith("Player.") and not PLAYING and method not in ("Player.Open", "Player.GetActivePlayers", "Player.GetItem"):
+        raise ValueError("Failed to execute method.")
+    if method == "Player.Stop":
+        end_playing()
+        return "OK"
     if method == "Player.Open":
-        PLAYING, PAUSED = True, False
-        item = (params or {}).get("item") or {}
+        item = params.get("item") or {}
         chosen = next((m for m in MOVIES if m["movieid"] == item.get("movieid")), None) or \
                  next((e for e in EPISODES if e["episodeid"] == item.get("episodeid")), None)
-        if chosen: MOVIE = chosen
+        if chosen: start_playing(chosen, chosen["resume"]["position"] if (params.get("options") or {}).get("resume") else 0)
         return "OK"
+    if method == "Player.Seek":
+        value = params.get("value")
+        if isinstance(value, dict) and "time" in value: value = value["time"]
+        elif isinstance(value, dict) and "step" in value: value = value["step"]
+        steps = {"smallforward": 30, "smallbackward": -30, "bigforward": 600, "bigbackward": -600}
+        if value in list(steps): to = playhead() + steps[value]
+        else: to = value.get("hours", 0) * 3600 + value.get("minutes", 0) * 60 + value.get("seconds", 0)
+        set_clock(min(to, MOVIE["runtime"]))
+        notify_player("OnSeek", time=t(playhead()))
+        return {"time": t(playhead()), "totaltime": t(MOVIE["runtime"])}
+    if method == "Player.SetTempo":
+        if not DISPLAY_SYNC: raise ValueError("Failed to execute method.")
+        set_clock(playhead()); TEMPO = float(params["tempo"])
+        notify_player("OnSpeedChanged")
+        return {"tempo": TEMPO}
+    if method == "XBMC.GetInfoLabels":
+        return {l: {"Player.PlaySpeed": "%.2f" % TEMPO}.get(l, "") for l in params["labels"]}
+    if method == "XBMC.GetInfoBooleans":
+        return {b: b == "Player.TempoEnabled" and PLAYING and DISPLAY_SYNC for b in params["booleans"]}
+    if method == "Settings.SetSettingValue":
+        if params["setting"] == "videoplayer.usedisplayasclock": DISPLAY_SYNC = params["value"]
+        return True
+    if method == "Settings.GetSettingValue":
+        return {"value": DISPLAY_SYNC if params.get("setting") == "videoplayer.usedisplayasclock" else False}
     if method == "Application.SetVolume":
-        volume = (params or {}).get("volume")
+        volume = params.get("volume")
         if volume == "increment": VOLUME = min(100, VOLUME + 5)
         elif volume == "decrement": VOLUME = max(0, VOLUME - 5)
         elif isinstance(volume, int): VOLUME = max(0, min(100, volume))
+        notify("Application.OnVolumeChanged", {"volume": VOLUME, "muted": False})
         return VOLUME
     if method == "Player.PlayPause":
-        PAUSED = not PAUSED
+        play = params.get("play", "toggle")
+        set_clock(playhead())
+        PAUSED = not PAUSED if play == "toggle" else not play
+        notify_player("OnPause" if PAUSED else "OnResume")
         return {"speed": 0 if PAUSED else 1}
     if method == "Player.GoTo" and MOVIE in QUEUE:
-        to = (params or {}).get("to")
+        to = params.get("to")
         index = QUEUE.index(MOVIE)
         if to == "next": index = min(index + 1, len(QUEUE) - 1)
         elif to == "previous": index = max(index - 1, 0)
         elif isinstance(to, int): index = max(0, min(to, len(QUEUE) - 1))
-        MOVIE, PAUSED = QUEUE[index], False
+        start_playing(QUEUE[index])
         return "OK"
     found = library(method, params)
     if found is None: found = music(method, params)
@@ -266,7 +361,7 @@ def result(method, params):
     if method == "Player.GetActivePlayers":
         return [{"playerid": 1, "type": "video", "playertype": "internal"}] if on else []
     if method == "Player.GetProperties":
-        elapsed = (time.time() - START + 700) % MOVIE["runtime"]
+        elapsed = playhead()
         return {"speed": 0 if PAUSED else 1, "position": QUEUE.index(MOVIE) if MOVIE in QUEUE else 0, "time": t(elapsed), "totaltime": t(MOVIE["runtime"]), "percentage": elapsed * 100 / MOVIE["runtime"],
                 "playlistid": 1, "shuffled": False, "repeat": "off", "type": "video",
                 "canseek": True, "partymode": False, "live": False, "audiostreams": [], "subtitles": [],
@@ -293,18 +388,67 @@ def result(method, params):
                        ("GetSongs", "songs"), ("GetGenres", "genres"), ("GetMusicVideos", "musicvideos"),
                        ("GetRecentlyPlayedAlbums", "albums"), ("GetRecentlyAddedMovies", "movies")]:
         if method.endswith("." + name): return {node: [], "limits": lim(0)}
-    if method == "Settings.GetSettingValue": return {"value": False}
     if method == "Addons.GetAddons": return {"addons": [], "limits": lim(0)}
     if method == "Favourites.GetFavourites": return {"favourites": [], "limits": lim(0)}
     if method == "PVR.GetChannelGroups": return {"channelgroups": [], "limits": lim(0)}
     sys.stderr.write("unhandled %s %s\n" % (method, json.dumps(params)[:200]))
     return "OK"
 
+def answer(body):
+    reply = {"jsonrpc": "2.0", "id": body.get("id")}
+    try: reply["result"] = result(body.get("method"), body.get("params"))
+    except (ValueError, StopIteration) as e: reply["error"] = {"code": -32100, "message": str(e) or "Not found"}
+    return reply
+
+def serve_tcp(bind, port):
+    """Kodi's TCP server: JSON objects one after the other, with nothing between them"""
+    server = socket.create_server((bind, port))
+    def client(connection):
+        with CLIENTS_LOCK: CLIENTS.append(connection)
+        text, decoder = "", json.JSONDecoder()
+        try:
+            while True:
+                data = connection.recv(65536)
+                if not data: break
+                text += data.decode()
+                while text.strip():
+                    try: body, end = decoder.raw_decode(text.lstrip())
+                    except ValueError: break
+                    text = text.lstrip()[end:]
+                    if not SILENT: connection.sendall(json.dumps(answer(body)).encode())
+        except OSError: pass
+        with CLIENTS_LOCK:
+            if connection in CLIENTS: CLIENTS.remove(connection)
+        connection.close()
+    while True: threading.Thread(target=client, args=(server.accept()[0],), daemon=True).start()
+
+def control(path):
+    """What someone does at the TV, or what happens to it, from a browser or curl"""
+    global SILENT, PAUSED
+    parts = path.strip("/").split("/")
+    if parts[0] == "play": start_playing(MOVIE)
+    elif parts[0] == "stop": end_playing()
+    elif parts[0] == "pause": result("Player.PlayPause", {"play": False})
+    elif parts[0] == "resume": result("Player.PlayPause", {"play": True})
+    elif parts[0] == "next": result("Player.GoTo", {"to": "next"})
+    elif parts[0] == "seek": set_clock(int(parts[1])); notify_player("OnSeek", time=t(playhead()))
+    elif parts[0] in ("watched", "unwatched"):
+        items = MOVIES if parts[1] == "movie" else EPISODES
+        item = next(i for i in items if i["id"] == int(parts[2]))
+        item["playcount"], item["resume"] = int(parts[0] == "watched"), {"position": 0, "total": 0}
+        count_watched(); notify_watched(item)
+    elif parts[0] == "drop":
+        with CLIENTS_LOCK:
+            for c in CLIENTS: c.shutdown(socket.SHUT_RDWR)
+    elif parts[0] == "silent": SILENT = True
+    elif parts[0] == "answer": SILENT = False
+    else: return None
+    return "%s, %s at %d s\n" % (path, ("paused" if PAUSED else "playing") if PLAYING else "idle", playhead())
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        reply = {"jsonrpc": "2.0", "id": body.get("id"), "result": result(body.get("method"), body.get("params"))}
-        data = json.dumps(reply).encode()
+        data = json.dumps(answer(body)).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -312,11 +456,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        global PLAYING
-        if self.path in ("/play", "/stop"):
-            # Switch between a movie playing and nothing playing, from a browser or curl
-            PLAYING = self.path == "/play"
-            data = ("playing\n" if PLAYING else "idle\n").encode()
+        said = control(self.path)
+        if said:
+            data = said.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(data)))
@@ -344,6 +486,7 @@ except ImportError:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="A stand-in Kodi media center for trying Kore without a real TV.")
     parser.add_argument("--port", type=int, default=8085, help="port to listen on (default 8085)")
+    parser.add_argument("--tcp-port", type=int, default=9090, help="port for JSON-RPC over TCP (default 9090)")
     parser.add_argument("--bind", default="127.0.0.1",
                         help="address to listen on (default 127.0.0.1; an emulator reaches it at 10.0.2.2)")
     parser.add_argument("--idle", action="store_true", help="start with nothing playing")
@@ -354,6 +497,7 @@ if __name__ == "__main__":
     if not HAVE_PIL:
         sys.stderr.write("Pillow is not installed: artwork is off (pip install pillow to turn it on)\n")
     sys.stderr.write("Fake Kodi on http://%s:%d, %s\n" % (args.bind, args.port, "playing" if PLAYING else "idle"))
+    threading.Thread(target=serve_tcp, args=(args.bind, args.tcp_port), daemon=True).start()
     try:
         ThreadingHTTPServer((args.bind, args.port), Handler).serve_forever()
     except KeyboardInterrupt:

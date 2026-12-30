@@ -15,6 +15,8 @@
  */
 package org.xbmc.kore.ui.compose.remote
 
+import org.xbmc.kore.ui.compose.components.IdleActions
+import org.xbmc.kore.data.InProgressItem
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -33,7 +35,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.stateDescription
 import org.xbmc.kore.data.ConnectionState
 import org.xbmc.kore.ui.compose.library.ContinueWatching
-import org.xbmc.kore.ui.compose.library.rememberInProgress
+import org.xbmc.kore.ui.compose.library.rememberInProgressOrNull
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.RowScope
@@ -201,7 +203,7 @@ import org.xbmc.kore.ui.compose.components.SendTextDialog
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMovie: (Int) -> Unit = {},
-                 onOpenEpisode: (Int, Int) -> Unit = { _, _ -> }) {
+                 onOpenEpisode: (Int, Int) -> Unit = { _, _ -> }, idleActions: IdleActions) {
     // Only what the remote shows: the playing time ticks every second, and only the card needs it
     val state by remember(viewModel) {
         viewModel.state.map { RemoteShell(it.hostName, it.connection, it.isActive, it.fanartUrl, it.volume, it.muted) }
@@ -296,8 +298,14 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMov
                           Modifier.fillMaxWidth().padding(bottom = 12.dp))
               }
             }
+            // Nothing playing: something to start, right from the remote. The last one goes on the card
+            val idle = !state.isActive && state.connection == ConnectionState.CONNECTED
+            val loaded = if (idle) rememberInProgressOrNull(viewModel) else null
+            val inProgress = loaded.orEmpty()
             val card: @Composable () -> Unit = {
-                RemoteCard(viewModel, onOpen = onOpenPlayer, onSwitchHost = { showHosts = true })
+                RemoteCard(viewModel, onOpen = onOpenPlayer, onSwitchHost = { showHosts = true },
+                           resumable = inProgress.firstOrNull(), looking = idle && loaded == null,
+                           idleActions = idleActions)
             }
             BoxWithConstraints(Modifier.fillMaxSize().padding(padding).padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                 if (maxWidth > maxHeight && maxWidth >= 600.dp) {
@@ -314,9 +322,7 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMov
                     // Everything fits on one screen: the pad takes the space left by the card and the keys
                     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                         card()
-                        // Nothing playing: something to start, right from the remote
-                        if (!state.isActive && state.connection == ConnectionState.CONNECTED) {
-                            val inProgress = rememberInProgress(viewModel)
+                        if (inProgress.size > 1) {
                             Column(Modifier.layout { measurable, constraints ->
                                 // Reach the screen's edges
                                 val extra = 32.dp.roundToPx()
@@ -324,7 +330,7 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMov
                                     minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra))
                                 layout(constraints.maxWidth, placeable.height) { placeable.place(-extra / 2, 0) }
                             }) {
-                                ContinueWatching(inProgress, viewModel, onOpenMovie, onOpenEpisode, compact = true)
+                                ContinueWatching(inProgress.drop(1), viewModel, onOpenMovie, onOpenEpisode, compact = true)
                             }
                         }
                         pad(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth())
@@ -361,9 +367,11 @@ private data class RemoteShell(val hostName: String, val connection: ConnectionS
 
 /** The now playing card, the one part of the remote that follows the playing time */
 @Composable
-private fun RemoteCard(viewModel: PlayerViewModel, onOpen: () -> Unit, onSwitchHost: () -> Unit) {
+private fun RemoteCard(viewModel: PlayerViewModel, onOpen: () -> Unit, onSwitchHost: () -> Unit,
+                       resumable: InProgressItem?, looking: Boolean, idleActions: IdleActions) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     NowPlayingCard(state, viewModel, onOpen = onOpen, onSwitchHost = onSwitchHost,
+                   resumable = resumable, looking = looking, idleActions = idleActions,
                    modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth())
 }
 

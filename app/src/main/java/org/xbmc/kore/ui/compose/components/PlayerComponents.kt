@@ -15,6 +15,7 @@
  */
 package org.xbmc.kore.ui.compose.components
 
+import org.xbmc.kore.data.InProgressItem
 import androidx.compose.foundation.shape.CircleShape
 import android.os.SystemClock
 import androidx.compose.material.icons.rounded.Bedtime
@@ -223,12 +224,13 @@ fun Artwork(url: String?, modifier: Modifier, shape: androidx.compose.ui.graphic
 
 /**
  * What's playing, compact, for the top of the remote: the item, its progress and the playback controls.
- * Tapping it opens the full player, with seeking, volume and the queue
+ * Tapping it opens the full player, with seeking, volume and the queue. While nothing plays, it offers [resumable]
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () -> Unit, modifier: Modifier = Modifier,
-                   onSwitchHost: () -> Unit = {}) {
+                   onSwitchHost: () -> Unit = {}, resumable: InProgressItem? = null, looking: Boolean = false,
+                   idleActions: IdleActions) {
     if (state.connection == ConnectionState.ERROR) {
         OfflineBanner(state.hostName, viewModel.canWakeUp, onReconnect = viewModel::startObserving,
                       onWakeUp = viewModel::wakeUp, onSwitch = onSwitchHost, modifier = modifier)
@@ -240,21 +242,8 @@ fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () ->
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        // Nothing playing: one slim line, leaving the room to the pad
         if (!state.isActive) {
-            Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Tv, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                     modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    stringResource(R.string.nothing_playing) + " · " + when (state.connection) {
-                        ConnectionState.CONNECTED -> stringResource(R.string.connected_to, state.hostName)
-                        else -> stringResource(R.string.connecting)
-                    },
-                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            IdleCardContent(state.connection == ConnectionState.CONNECTED, looking, resumable, viewModel, idleActions)
             return@Card
         }
 
@@ -295,10 +284,12 @@ fun NowPlayingCard(state: PlayerState, viewModel: PlayerViewModel, onOpen: () ->
                 IconButton(onClick = viewModel::stop) { Icon(Icons.Rounded.Stop, stringResource(R.string.stop)) }
                 IconButton(onClick = viewModel::fastForward) { Icon(Icons.Rounded.FastForward, stringResource(R.string.fast_forward)) }
                 IconButton(onClick = viewModel::next) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next)) }
+                if (state.isVideo) SpeedMenu(state, viewModel)
             }
         }
     }
 }
+
 /** Previous, rewind, play/pause (emphasized), fast forward and next */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
