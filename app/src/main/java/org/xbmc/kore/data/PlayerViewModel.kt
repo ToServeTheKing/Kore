@@ -773,7 +773,26 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         PowerAction.SHUTDOWN -> KodiSystem.Shutdown()
     })
 
-    enum class PowerAction { QUIT, SUSPEND, REBOOT, SHUTDOWN }
+    /**
+     * What the machine Kodi runs on can do: a Raspberry Pi can't suspend, for one. Everything is offered if Kodi
+     * doesn't say
+     */
+    suspend fun powerActions(): List<PowerAction> {
+        val can: Map<String, Boolean> = try {
+            XBMC.GetInfoBooleans(*PowerAction.entries.mapNotNull { it.condition }.toTypedArray()).await(connection)
+        } catch (_: KodiException) {
+            emptyMap()
+        }
+        return PowerAction.entries.filter { can[it.condition] != false }
+    }
+
+    /** [condition] is Kodi's own check for whether the action is possible */
+    enum class PowerAction(val condition: String?) {
+        QUIT(null),
+        SUSPEND("System.CanSuspend"),
+        REBOOT("System.CanReboot"),
+        SHUTDOWN("System.CanPowerDown"),
+    }
 
     // HostConnectionObserver callbacks
 

@@ -263,7 +263,7 @@ fun RemoteScreen(viewModel: PlayerViewModel, onOpenPlayer: () -> Unit, onOpenMov
                         IconButton(onClick = { textInput = InputRequest("", "") }) {
                             Icon(Icons.Rounded.Keyboard, contentDescription = stringResource(R.string.keyboard))
                         }
-                        PowerMenu(viewModel)
+                        PowerMenu(viewModel, state.connection, state.hostName)
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
@@ -376,19 +376,25 @@ private fun RemoteCard(viewModel: PlayerViewModel, onOpen: () -> Unit, onSwitchH
 }
 
 @Composable
-private fun PowerMenu(viewModel: PlayerViewModel) {
+private fun PowerMenu(viewModel: PlayerViewModel, connection: ConnectionState, hostName: String) {
     var expanded by remember { mutableStateOf(false) }
+    // Asked once connected rather than when the menu opens, so nothing moves under the finger
+    var actions by remember(hostName) { mutableStateOf(PlayerViewModel.PowerAction.entries.toList()) }
+    LaunchedEffect(connection, hostName) {
+        if (connection == ConnectionState.CONNECTED) actions = viewModel.powerActions()
+    }
     Box {
         IconButton(onClick = { expanded = true }) {
             Icon(Icons.Rounded.PowerSettingsNew, contentDescription = stringResource(R.string.power))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            listOf(
-                R.string.quit to PlayerViewModel.PowerAction.QUIT,
-                R.string.suspend to PlayerViewModel.PowerAction.SUSPEND,
-                R.string.reboot to PlayerViewModel.PowerAction.REBOOT,
-                R.string.shutdown to PlayerViewModel.PowerAction.SHUTDOWN,
-            ).forEach { (label, action) ->
+            actions.forEach { action ->
+                val label = when (action) {
+                    PlayerViewModel.PowerAction.QUIT -> R.string.quit
+                    PlayerViewModel.PowerAction.SUSPEND -> R.string.suspend
+                    PlayerViewModel.PowerAction.REBOOT -> R.string.reboot
+                    PlayerViewModel.PowerAction.SHUTDOWN -> R.string.shutdown
+                }
                 DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = {
                     expanded = false
                     viewModel.power(action)

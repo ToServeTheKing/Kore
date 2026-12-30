@@ -321,7 +321,9 @@ def result(method, params):
     if method == "XBMC.GetInfoLabels":
         return {l: {"Player.PlaySpeed": "%.2f" % TEMPO}.get(l, "") for l in params["labels"]}
     if method == "XBMC.GetInfoBooleans":
-        return {b: b == "Player.TempoEnabled" and PLAYING and DISPLAY_SYNC for b in params["booleans"]}
+        # Like a Raspberry Pi, it can restart and shut down but not suspend
+        return {b: b in ("System.CanReboot", "System.CanPowerDown") or
+                   (b == "Player.TempoEnabled" and PLAYING and DISPLAY_SYNC) for b in params["booleans"]}
     if method == "Settings.SetSettingValue":
         if params["setting"] == "videoplayer.usedisplayasclock": DISPLAY_SYNC = params["value"]
         return True
