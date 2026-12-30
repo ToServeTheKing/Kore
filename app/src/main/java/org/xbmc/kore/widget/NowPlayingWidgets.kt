@@ -15,6 +15,7 @@
  */
 package org.xbmc.kore.widget
 
+import org.xbmc.kore.service.MediaSessionService
 import org.xbmc.kore.jsonrpc.method.XBMC
 import org.xbmc.kore.data.KodiException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -122,8 +123,7 @@ internal val PENDING = stringPreferencesKey("pending")
  * after its buttons are pressed.
  */
 object NowPlayingWidgets {
-    private const val PREVIEW_VERSION = 5
-    private const val PREVIEW_VERSION_KEY = "widget_preview_version"
+    private const val PREVIEW_INSTALL_KEY = "widget_preview_install"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val mutex = Mutex()
@@ -310,18 +310,22 @@ object NowPlayingWidgets {
         scope.launch { fetchAndPublish(app) }
     }
 
-    /** Gives the widget picker a picture of the widget (Android 15 and later), once per version of its look */
+    /**
+     * Gives the widget picker a picture of the widget (Android 15 and later). The system drops it when the app is
+     * updated, so it's sent once per install
+     */
     @JvmStatic
     fun updatePickerPreview(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
         val app = context.applicationContext
         val prefs = PreferenceManager.getDefaultSharedPreferences(app)
-        if (prefs.getInt(PREVIEW_VERSION_KEY, 0) == PREVIEW_VERSION) return
+        val installed = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+        if (prefs.getLong(PREVIEW_INSTALL_KEY, 0L) == installed) return
         scope.launch {
             try {
                 val result = GlanceAppWidgetManager(app).setWidgetPreviews(NowPlayingWidgetReceiver::class)
                 if (result == GlanceAppWidgetManager.SET_WIDGET_PREVIEWS_RESULT_SUCCESS) {
-                    prefs.edit().putInt(PREVIEW_VERSION_KEY, PREVIEW_VERSION).apply()
+                    prefs.edit().putLong(PREVIEW_INSTALL_KEY, installed).apply()
                 }
             } catch (_: Exception) {
             }
@@ -339,6 +343,18 @@ object NowPlayingWidgets {
                                       host.getImageUrl(art), playing,
                                       ((properties?.positionMillis(SystemClock.elapsedRealtime()) ?: 0) / 1000).toInt(),
                                       properties?.totaltime?.toSeconds() ?: 0, properties?.tempo ?: 1.0)
+    }
+
+    /**
+     * Starts the media session service, which follows what plays from here on. Without it, a movie resumed from the
+     * widget and then paused on the TV would show as playing. Android allows it after a press on the widget, and may
+     * refuse it otherwise, in which case the next press or the app starts it.
+     */
+    private fun watch(context: Context) {
+        try {
+            MediaSessionService.startIfNotRunning(context)
+        } catch (_: IllegalStateException) {
+        }
     }
 
     private suspend fun fetchAndPublish(context: Context) {
@@ -365,6 +381,7 @@ object NowPlayingWidgets {
         } catch (e: Exception) {
             WidgetSnapshot(hostName = host.name, reachable = false)
         }
+        if (snapshot.active) watch(context)
         publish(context, snapshot, waitForArt = true)
     }
 

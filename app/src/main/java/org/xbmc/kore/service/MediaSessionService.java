@@ -211,10 +211,19 @@ public class MediaSessionService extends Service
         }
 
         // Request foreground and show default notification, will update later
-        if (Utils.isUpsideDownCakeOrLater()) {
-            startForeground(NOTIFICATION_ID, nothingPlayingNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIFICATION_ID, nothingPlayingNotification);
+        try {
+            if (Utils.isUpsideDownCakeOrLater()) {
+                startForeground(NOTIFICATION_ID, nothingPlayingNotification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, nothingPlayingNotification);
+            }
+        } catch (IllegalStateException e) {
+            // Android ended the app in the background and restarted this service, but doesn't let it back in the
+            // foreground. Leave the widget with what's true now; the app or a press on the widget starts this again
+            LogUtils.LOGD(TAG, "Not allowed in the foreground, stopping: " + e.getMessage());
+            NowPlayingWidgets.refresh(this);
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
         HostConnectionObserver connectionObserver = HostManager.getInstance(this).getHostConnectionObserver();
